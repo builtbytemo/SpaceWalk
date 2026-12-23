@@ -173,7 +173,9 @@ public struct Listener: Sendable {
 
         // 3. The rest is for a planner.
         while consumed < words.count, ["and", "then", ""].contains(Self.fold(words[consumed])) { consumed += 1; acted.append(Self.fold(words[consumed - 1])) }
-        let rest = Array(words.dropFirst(consumed))
+        var rest = Array(words.dropFirst(consumed))
+        // "Open Notes, um" or "…, thanks": the command is done and the tail asks for nothing.
+        if consumed > 0, rest.allSatisfy({ Self.filler.contains(Self.fold($0)) }) { rest = [] }
         if !rest.isEmpty {
             let settledWords = quiet ? rest : Array(rest.dropLast())
             let grown = settledWords.count - planned.count
@@ -239,6 +241,8 @@ public struct Listener: Sendable {
         }
     }
 
+    static let filler: Set<String> = ["", "um", "uh", "uhm", "umm", "er", "erm", "hm", "hmm", "mm", "ah", "oh", "please", "ok", "okay", "thanks", "thank", "you", "yeah", "cool", "great", "nice", "perfect", "now", "so", "and", "then"]
+
     static func corrects(_ added: String) -> Bool {
         added.range(of: #"\b(actually|no wait|i mean|i meant|scratch that|make (?:that|it)|not that|sorry|rather|instead|correction|change (?:that|it) to)\b|^no\b"#,
                     options: .regularExpression) != nil
@@ -258,8 +262,9 @@ public enum Grammar {
         for v in ["open up ", "open ", "launch ", "start ", "switch to ", "go to ", "bring up ", "show me "] where p.hasPrefix(v) {
             var name = String(p.dropFirst(v.count))
             for a in ["the ", "my "] where name.hasPrefix(a) { name.removeFirst(a.count) }
+            let whole = name
             for a in [" app", " application"] where name.hasSuffix(a) { name.removeLast(a.count) }
-            if let app = cx.apps[name] { return [.openApp(app)] }
+            if let app = cx.apps[name] ?? cx.apps.first(where: { AppName.same($0.key, name) || AppName.same($0.key, whole) })?.value { return [.openApp(app)] }
             break
         }
         func n(_ s: String) -> Int? { Int(s) ?? numbers[s] }

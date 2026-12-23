@@ -88,6 +88,10 @@ public final class Engine: ObservableObject {
     // The task: one or more turns that belong together.
     private struct Step { var action: Action; var text: String }
     private var turns: [String] = []
+    private var before: [Step] = []     // what this turn's own commands did before a task began: "open Notes and…"
+    private var carried = 0             // how many of `steps` came from there
+    private var turnNo = 0
+    private var strays = 0              // steps nobody asked for, in this task
     private var current = ""            // settled words of the turn being spoken
     private var finished = true         // the turn ended
     private var steps: [Step] = []
@@ -116,7 +120,7 @@ public final class Engine: ObservableObject {
     private var lastScroll: (at: Double, dy: Int)?
     private var frontIsBrowser = false
 
-    private struct Work { let action: Action; let risk: Consequence?; let token: DispatchGate.Token; let local: Bool }
+    private struct Work { let action: Action; let risk: Consequence?; let token: DispatchGate.Token; let local: Bool; var turn = 0 }
     private var queue: [Work] = []
     private var runner: Task<Void, Never>?
     private var planTask: Task<Void, Never>?
@@ -173,7 +177,7 @@ public final class Engine: ObservableObject {
     }
 
     private func clearTask() {
-        turns = []; current = ""; steps = []; failures = [:]; rounds = 0; idle = 0; handled = []; dateFields = []; changedMind = false; nudged = []; active = false; suspended = false
+        turns = []; current = ""; steps = []; carried = 0; strays = 0; failures = [:]; rounds = 0; idle = 0; handled = []; dateFields = []; changedMind = false; nudged = []; active = false; suspended = false
         pendingDone = nil; plannedText = nil; replan = false; ending = nil; retries = 0; question = nil
     }
     /// Cancel everything in flight. The gate decides what may still reach the Mac.
@@ -243,7 +247,7 @@ public final class Engine: ObservableObject {
             reopenForNewWords()
             if !finishedTaskWaiting { log(.user, clause) }
             let t = gate.token
-            queue.insert(contentsOf: actions.map { Work(action: $0, risk: nil, token: t, local: true) }, at: 0)
+            queue.insert(contentsOf: actions.map { Work(action: $0, risk: nil, token: t, local: true, turn: turnNo) }, at: 0)
             pump()
         case .corrected:
             trace("corrected")
@@ -274,6 +278,7 @@ public final class Engine: ObservableObject {
             plan(nil)
         case .turnEnded(let rest):
             trace("turn-end", rest)
+            defer { turnNo += 1; before = [] }
             base = cumulative ? heardWords : 0
             hearing = ""
             onTurnEnd?()
@@ -311,6 +316,9 @@ public final class Engine: ObservableObject {
         } else {
             clearTask()
             active = true
+            steps = before
+            carried = before.count
+            before = []
         }
         finished = false
     }
@@ -448,6 +456,7 @@ public final class Engine: ObservableObject {
         guard let base = planner else { fail("No model is set up. Open Settings › Models."); return }
         guard gate.isOpen else { return }
         if planTask != nil || runner != nil { replan = true; return }
+        if let s = openedAll { complete(s, ok: true); return }
         replan = false
         ending = nil
         pendingDone = nil
@@ -633,6 +642,17 @@ public final class Engine: ObservableObject {
         }
         let name = Self.describe(w.action, element, other)
 
+        // Already opened by this task and still in front: once is enough.
+        if !w.local, case .openApp(let app) = w.action, AppName.same(app, screen.app), steps.contains(where: { if case .openApp(let b) = $0.action { return AppName.same(app, b) } else { return false } }) { return }
+        if !w.local, let why = stray(w.action) {
+            trace("unasked", name)
+            strays += 1
+            if let s = openedAll { finishPlan(.done(s, nil)) }
+            else if early { finishPlan(.listen) }
+            else if strays >= 2 { finishPlan(summary.map { .done($0, nil) } ?? .failed("I’m not sure what to do next. Can you say it another way?")) }
+            else { finishPlan(.look("The user did not ask \(why). Leave that out. If everything they did ask for is finished, answer done.")) }
+            return
+        }
         if Safety.secretAstray(w.action, element, spoken: request) {
             log(.agent, "I don’t type passwords. Type it yourself, then say “continue”.")
             freeze(.credentials)
@@ -703,11 +723,33 @@ public final class Engine: ObservableObject {
         trace("did", "\(name) → \(r.effect)")
         if !w.action.isGuidance { log(.step, name) }
         switch w.action { case .click, .type, .drag, .dragBy, .select: if let e = element, !e.id.isEmpty { handled.insert(e.id); if !e.isField || !Dates.isoDates(in: Self.typed(w.action)).isEmpty { dateFields.insert(e.id) } }; default: break }
-        steps.append(Step(action: w.action, text: "- \(name)" + (r.effect.isEmpty ? "" : " → \(r.effect)")))
+        let step = Step(action: w.action, text: "- \(name)" + (r.effect.isEmpty ? "" : " → \(r.effect)"))
+        if active { steps.append(step) } else if w.local, w.turn == turnNo { before.append(step) }
+        if !w.local, finished, let s = openedAll { finishPlan(.done(s, nil)); return }
         if stepwise, !w.local, finished {
             switch w.action { case .click(_, button: "left", _) where element?.isField != true, .press, .menu, .openApp, .openURL, .webSearch: finishPlan(.look(nil)); return; default: break }
         }
         if stepDelayMs > 0 { try? await Task.sleep(nanoseconds: UInt64(stepDelayMs) * 1_000_000) }
+    }
+
+    /// The request was only to open an app, and it is open. The model is not asked what comes next, because nothing does.
+    private var openedAll: String? {
+        guard finished, turns.isEmpty, let last = steps.last, case .openApp(let app) = last.action, AppName.isAllOf(request, app) else { return nil }
+        return "\(app) is open."
+    }
+    /// Models sometimes go on after the work is done. A second app needs a reason in the user's own words.
+    private func stray(_ a: Action) -> String? {
+        let opened = steps.contains { if case .openApp = $0.action { return true } else { return false } }
+        guard opened else { return nil }
+        let said = request + " " + instructions
+        switch a {
+        case .openApp(let app):
+            if steps.contains(where: { if case .openApp(let b) = $0.action { return AppName.same(app, b) } else { return false } }) { return nil }
+            let bundle = AppName.squash(app)
+            let browser = ["safari", "googlechrome", "chrome", "firefox", "microsoftedge", "arc", "brave", "bravebrowser", "opera", "vivaldi", "dia", "chromium", "zen"].contains(bundle)
+            return AppName.wanted(app, in: said, browser: browser) ? nil : "to open \(app)"
+        default: return nil
+        }
     }
 
     /// Ask the picture model where a named thing is. Its answer is only a point; the rules still look at what is there.
@@ -865,12 +907,12 @@ public final class Engine: ObservableObject {
             else { next(note ?? (idle > 0 ? "Looking again changes nothing. The answer is on SCREEN now: give the last steps, then done." : nil)) }
         case nil:
             if plannedText == nil { phase = .listening; status = ""; return }     // only local commands ran
-            if finished { next(nil) } else { phase = .listening; status = "" }
+            if finished { next(steps.count > carried ? "If everything the user asked for is under ALREADY DONE, answer done. Add nothing they did not ask for." : nil) } else { phase = .listening; status = "" }
         }
     }
     /// What was done, when the model stops without saying so. Only steps whose effect was seen count.
     private var summary: String? {
-        let done = steps.filter { $0.action != .look }
+        let done = steps.dropFirst(carried).filter { $0.action != .look }
         guard let last = done.last, steps.last?.text.contains("FAILED") != true else { return nil }
         if case .mark = last.action, let a = last.text.firstIndex(of: "“"), let b = last.text.firstIndex(of: "”"), a < b { return "Here it is: \(last.text[last.text.index(after: a)..<b])." }
         return "Done: " + done.suffix(3).map { String($0.text.dropFirst(2).split(separator: "→")[0]).trimmingCharacters(in: .whitespaces) }.joined(separator: ", ") + "."
@@ -910,7 +952,7 @@ public final class Engine: ObservableObject {
         if replan { settle(); return }
         if seen { complete(say, ok: true); return }
         failures["expect", default: 0] += 1
-        if failures["expect"]! < 3 { next("You said done, but “\(expect!)” is not on screen.") }
+        if failures["expect"]! < 3 { next("You said done, but “\(expect!)” is not on screen. If the steps under ALREADY DONE cover the request, answer done without expect. Start nothing new.") }
         else { complete("I did the steps, but couldn’t confirm “\(expect!)” on screen.", ok: false) }
     }
 

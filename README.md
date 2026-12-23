@@ -16,7 +16,7 @@ You need Command Line Tools (`xcode-select --install`). Xcode is not needed.
 scripts/build_app.sh
 ```
 
-This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.3.dmg`. The signature is ad hoc: fine on the Mac that built it. macOS ties permissions to the signature, so after a rebuild you may have to allow Accessibility and Screen Recording again. To share the app, set `SIGN_IDENTITY` to a Developer ID and notarize the DMG.
+This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.4.dmg`. Without a certificate the signature is ad hoc: fine on the Mac that built it, but macOS ties permissions to the signature, so after each rebuild you have to allow them again. A self-signed code signing certificate named “SpaceWalk Local Signing” in your Keychain is used if present, and keeps the permissions across rebuilds. To share the app, set `SIGN_IDENTITY` to a Developer ID and notarize the DMG.
 
 ## First start
 

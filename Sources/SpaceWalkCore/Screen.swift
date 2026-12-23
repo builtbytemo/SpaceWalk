@@ -60,7 +60,8 @@ public struct ScreenState: Equatable, Sendable {
     public func shows(_ s: String) -> Bool {
         let want = Self.fold(s)
         guard !want.isEmpty else { return false }
-        return Self.fold(text).contains(want)
+        // The app in front counts by its whole name: "WhatsApp is open" is proven by WhatsApp being in front.
+        return Self.fold(text).contains(want) || (!app.isEmpty && AppName.same(s, app))
     }
     public static func fold(_ s: String) -> String {
         s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US"))

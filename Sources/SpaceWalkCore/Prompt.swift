@@ -5,8 +5,8 @@ public enum Prompt {
     public static func system(compact: Bool) -> String { compact ? small : full }
 
     static let verbs = """
-    {"do":"open_app","name":"Safari"}
-    {"do":"web_search","query":"trains Paris to Lyon 2026-12-26"}
+    {"do":"open_app","name":"<app the user needs>"}
+    {"do":"web_search","query":"<what the user wants to find>"}
     {"do":"open_url","url":"https://..."}
     {"do":"click","target":"e7"}          optional "count":2, "button":"right"
     {"do":"type","target":"e4","text":"Lyon","replace":true}
@@ -70,6 +70,9 @@ public enum Prompt {
     - "this", "that", "here": the element marked <pointer, the selected text, or the last thing you touched, in that order.
 
     How to work
+    - Do what the user asked and nothing more. Every step must serve words the user said. The steps listed above only show the format; never copy their contents.
+    - "Open X" is finished once X is open: answer done. Do not open, search or press anything after it.
+    - Words that ask for nothing (a stray word, half a thought, talk meant for someone else): answer only {"do":"listen"}.
     - The user's words come as (unfinished) or (finished). Unfinished: emit only steps that stay right however the sentence ends (open an app, focus a window, start a search whose terms are complete), then {"do":"listen"}. Never guess the rest.
     - Steps under ALREADY DONE happened. Do not repeat them. If the user corrected something, change only what is now wrong.
     - Emit several steps at once while you can predict the screen. When the next step depends on a screen you have not seen, emit {"do":"look"}.
