@@ -16,7 +16,7 @@ You need Command Line Tools (`xcode-select --install`). Xcode is not needed.
 scripts/build_app.sh
 ```
 
-This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.0.dmg`. The signature is ad hoc: fine on the Mac that built it. macOS ties permissions to the signature, so after a rebuild you may have to allow Accessibility and Screen Recording again. To share the app, set `SIGN_IDENTITY` to a Developer ID and notarize the DMG.
+This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.3.dmg`. The signature is ad hoc: fine on the Mac that built it. macOS ties permissions to the signature, so after a rebuild you may have to allow Accessibility and Screen Recording again. To share the app, set `SIGN_IDENTITY` to a Developer ID and notarize the DMG.
 
 ## First start
 
@@ -28,12 +28,12 @@ This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.0.dmg`. The signature 
 |---|---|
 | Start, tuck away, bring back | menu bar icon, or ⌃⌥Space (Setup moves it if macOS already uses it) |
 | Freeze / go on | "wait" / "continue" |
-| Stop the task | "stop", the red button, or Esc twice within a second |
+| Stop the task | "stop", the square while working, or Esc twice within a second |
 | Take over | move the mouse, click or type |
-| Mute | "mute", the microphone button, or ⌘D |
-| Type instead | the keyboard button |
+| Mute | "mute", the four mic bars, or ⌘D |
+| Type instead | click the prompt and press Return to send |
 | Remove drawings | "clear the drawings", or the X on one |
-| End the session | the X, or "end session" |
+| End the session | right-click the widget → End Session, the square while idle, or "end session" |
 
 Before it sends, publishes, buys, permanently deletes, shares or changes security settings, it shows exactly what will happen and waits. No answer means no.
 

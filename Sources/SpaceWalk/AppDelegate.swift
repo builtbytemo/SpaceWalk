@@ -60,11 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
         item.button?.setAccessibilityLabel("SpaceWalk")
+        model.changed = { [weak self] in self?.icon() }
         icon()
 
         let e = model.session.engine
         e.$phase.receive(on: RunLoop.main).sink { [weak self] _ in self?.icon() }.store(in: &bag)
         e.$pointer.receive(on: RunLoop.main).sink { [weak self] p in self?.ink.point(at: p); self?.overlay.avoid(p) }.store(in: &bag)
+        model.session.$typedOnly.receive(on: RunLoop.main).sink { [weak self] _ in self?.icon() }.store(in: &bag)
         model.session.$muted.receive(on: RunLoop.main).sink { [weak self] _ in self?.icon() }.store(in: &bag)
 
         model.hotKey.onPress = { [weak self] in self?.toggle() }
@@ -90,18 +92,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let s = model.session, on = s.on
         let name: String, words: String
         switch (on, s.muted, s.engine.phase) {
-        case (false, _, _): (name, words) = ("circle.lefthalf.filled", "SpaceWalk, off")
+        case (false, _, _): (name, words) = ("comet", "SpaceWalk, off")
         case (_, _, .approval): (name, words) = ("exclamationmark.circle.fill", "SpaceWalk needs your OK")
         case (_, _, .paused): (name, words) = ("pause.circle.fill", "SpaceWalk, paused")
         case (_, _, .disconnected): (name, words) = ("bolt.horizontal.circle", "SpaceWalk, disconnected")
         case (_, true, _): (name, words) = ("mic.slash.circle.fill", "SpaceWalk, muted")
         case (_, _, .acting), (_, _, .thinking): (name, words) = ("circle.dotted.circle.fill", "SpaceWalk, working")
+        case (_, _, .listening) where s.typedOnly: (name, words) = ("keyboard", "SpaceWalk, type a request")
         default: (name, words) = ("waveform.circle.fill", "SpaceWalk, listening")
         }
-        let i = NSImage(systemSymbolName: name, accessibilityDescription: words)
+        let i = on ? NSImage(systemSymbolName: name, accessibilityDescription: words) : Comet.image(words)
         i?.isTemplate = true
         item.button?.image = i
-        item.button?.toolTip = words
+        item.button?.toolTip = words + " • " + model.settings.shortcut.display + (on ? "  Collapse or expand" : "  Start")
     }
     @objc private func clicked() {
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true { menu(); return }
@@ -182,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.makeKeyAndOrderFront(nil)
     }
     func showSettings(_ tab: String) { show("settings", "SpaceWalk Settings", .init(width: 760, height: 560), SettingsView(tab: tab)) }
-    func showOnboarding() { show("setup", "Set up SpaceWalk", .init(width: 620, height: 520), Onboarding { [weak self] in self?.windows["setup"]?.close(); self?.begin() }) }
+    func showOnboarding() { show("setup", "Set up SpaceWalk", .init(width: 600, height: 554), Onboarding { [weak self] in self?.windows["setup"]?.close(); self?.begin() }) }
     func windowWillClose(_ n: Notification) {
         DispatchQueue.main.async { if !self.windows.values.contains(where: \.isVisible) { NSApp.setActivationPolicy(.accessory) } }
     }

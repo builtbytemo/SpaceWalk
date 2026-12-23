@@ -39,7 +39,7 @@ final class OverlayState: ObservableObject {
 final class Overlay {
     let model: Model
     let state = OverlayState()
-    let panel = FloatingPanel(NSRect(x: 0, y: 0, width: 460, height: 80))
+    let panel = FloatingPanel(NSRect(origin: .zero, size: VoiceBar.size))
     var onEnd: (() -> Void)?
     private var bag: Set<AnyCancellable> = []
     private var home: NSPoint?           // top centre, where the user left it
@@ -52,11 +52,19 @@ final class Overlay {
         self.model = model
         let host = NSHostingView(rootView: OverlayView(session: model.session, engine: model.session.engine, state: state, end: { [weak self] in self?.close() }, fit: { [weak self] s in self?.fit(s) }).environmentObject(model))
         host.sizingOptions = []
+        panel.hasShadow = true
         panel.contentView = host
         panel.isMovableByWindowBackground = true
         NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: panel).sink { [weak self] _ in self?.moved() }.store(in: &bag)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in self?.home = nil; self?.place() }.store(in: &bag)
-        state.$typing.sink { [weak self] _ in DispatchQueue.main.async { self?.publish() } }.store(in: &bag)
+        state.$typing.combineLatest(state.$minimized).sink { [weak self] typing, minimized in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if typing && !minimized && self.panel.isVisible { self.panel.makeKey() }
+                else if self.panel.isKeyWindow { self.panel.resignKey() }
+                self.publish()
+            }
+        }.store(in: &bag)
         panel.setAccessibilityLabel("SpaceWalk")
     }
 
@@ -65,6 +73,8 @@ final class Overlay {
 
     func show() {
         state.notice = nil
+        state.open = false
+        state.draft = ""
         state.minimized = false
         state.typing = !Permission.microphone.granted
         home = nil
@@ -91,7 +101,10 @@ final class Overlay {
         guard s.width > 10, s.height > 10, abs(s.width - panel.frame.width) > 0.5 || abs(s.height - panel.frame.height) > 0.5 else { return }
         let f = panel.frame
         moving = true
-        panel.setFrame(NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height), display: true)
+        let bounds = (panel.screen ?? screen).visibleFrame
+        let x = max(bounds.minX, min(f.midX - s.width / 2, bounds.maxX - s.width))
+        let y = max(bounds.minY, min(f.maxY - s.height, bounds.maxY - s.height))
+        panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: s), display: true)
         moving = false
         publish()
     }
@@ -126,26 +139,6 @@ final class Overlay {
     }
 }
 
-struct RoundButton: View {
-    let symbol: String, label: String
-    var tint: Color = .primary
-    var filled = false
-    let act: () -> Void
-    @Local private var over = false
-    var body: some View {
-        Button(action: act) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(filled ? Color.white : tint)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(filled ? AnyShapeStyle(tint) : AnyShapeStyle(Color.primary.opacity(over ? 0.14 : 0.06))))
-        }
-        .buttonStyle(.plain)
-        .onHover { over = $0 }
-        .help(label)
-        .accessibilityLabel(label)
-    }
-}
-
 struct OverlayView: View {
     @EnvironmentObject var model: Model
     @ObservedObject var session: Session
@@ -153,97 +146,153 @@ struct OverlayView: View {
     @ObservedObject var state: OverlayState
     let end: () -> Void
     let fit: (CGSize) -> Void
-    @FocusState private var typing: Bool
-
     var look: StateLook { StateLook(session) }
     var busy: Bool { engine.phase == .thinking || engine.phase == .acting || engine.phase == .approval }
+    private var canStop: Bool { busy || engine.hasSuspendedTask || engine.isBusy }
+    private var paused: Bool { if case .paused = engine.phase { return true }; return false }
+    @Local private var dismissedLine: Int?
 
     var body: some View {
-        Group { if state.minimized && engine.approval == nil { small } else { full } }
-            .fixedSize()
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { s in DispatchQueue.main.async { fit(s) } }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    /// Tucked away, but never hiding that the microphone is on.
-    private var small: some View {
-        HStack(spacing: 8) {
-            Image(systemName: look.symbol).font(.system(size: 11, weight: .bold)).foregroundStyle(look.color)
-            Text(look.word).font(.system(size: 11, weight: .medium))
-            if session.on, !session.muted, !session.typedOnly { Circle().fill(Color.orange).frame(width: 6, height: 6).accessibilityLabel("Microphone is on") }
-            if busy { Button { engine.control(.stop) } label: { Image(systemName: "stop.fill").font(.system(size: 10)) }.buttonStyle(.plain).foregroundStyle(Color.broken).help("Stop").accessibilityLabel("Stop the task") }
+        Group {
+            if state.minimized && engine.approval == nil && state.notice == nil { small }
+            else { full }
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(shell(14))
-        .contentShape(Rectangle())
-        .onTapGesture { state.minimized = false }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("SpaceWalk, \(look.word)")
-        .accessibilityAction(named: "Expand") { state.minimized = false }
+        .fixedSize()
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            DispatchQueue.main.async { fit(size) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: session.typedOnly) { _, value in if value && session.on { state.typing = true } }
+        .onChange(of: session.on) { _, _ in dismissedLine = nil }
     }
 
-    private func shell(_ r: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: r, style: .continuous).fill(.regularMaterial)
-            .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(look.color.opacity(busy || engine.phase == .approval ? 0.55 : 0.18), lineWidth: 1))
+    private var small: some View {
+        HStack(spacing: 0) {
+            Button { state.minimized = false } label: {
+                HStack(spacing: 6) {
+                    if session.muted || session.typedOnly {
+                        Image(systemName: session.typedOnly ? "keyboard" : "mic.slash.fill")
+                    } else {
+                        VoiceLevel(level: session.level)
+                    }
+                    if look.word != "Listening" { Text(look.word).font(.caption.weight(.medium)) }
+                }.padding(.horizontal, 14).frame(height: 28).contentShape(Rectangle())
+            }.help("Expand SpaceWalk").accessibilityLabel("Expand SpaceWalk, " + look.word)
+            if canStop {
+                Button { engine.control(.stop) } label: {
+                    StopDisc().frame(width: 30, height: 32).contentShape(Rectangle())
+                }.padding(.trailing, 1).help("Stop task").accessibilityLabel("Stop task")
+            }
+        }.buttonStyle(.plain).foregroundStyle(.white)
+            .background(VoiceSurface(shape: Capsule()))
+            .contextMenu { options }
     }
 
-    private var headline: String {
+    private var message: String? {
         if let n = state.notice { return n }
         if let q = engine.question { return q }
         if case .disconnected(let w) = engine.phase { return w }
         if case .paused(let w) = engine.phase { return w.words }
-        if !engine.status.isEmpty { return engine.status }
-        if engine.phase == .thinking { return "Working out the next step…" }
-        if let l = engine.lines.last, l.who != .user, l.who != .step { return l.text }
+        if busy || engine.approval != nil { return nil }
         if let t = session.trouble { return t }
-        return session.typedOnly ? "Type what you need." : session.muted ? "Microphone is off." : "Say what you need."
+        if let l = engine.lines.last, l.id != dismissedLine, l.who != .user, l.who != .step { return l.text }
+        return nil
+    }
+
+    private var caption: String {
+        if engine.approval != nil { return "Review action" }
+        if paused { return "Paused" }
+        if case .disconnected = engine.phase { return "Disconnected" }
+        if state.notice != nil { return "SpaceWalk" }
+        if !engine.hearing.isEmpty { return engine.hearing }
+        if busy { return engine.status.isEmpty ? "Working…" : engine.status }
+        if case .connecting = engine.phase { return "Connecting…" }
+        if !state.draft.isEmpty { return state.draft }
+        return session.typedOnly || session.muted ? "Type a request" : "Talk or type"
+    }
+
+    private func send() {
+        let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        state.draft = ""
+        state.typing = false
+        engine.type(text)
+    }
+
+    @ViewBuilder private var options: some View {
+        if session.on {
+            Button(state.open ? "Hide Activity" : "Show Activity") {
+                state.minimized = false
+                state.open.toggle()
+            }
+            Button(state.typing ? "Hide Text Field" : "Type a Request") {
+                state.minimized = false
+                state.typing.toggle()
+            }
+            if !session.typedOnly {
+                Button(session.muted ? "Unmute Microphone" : "Mute Microphone") { session.mute(!session.muted) }
+            }
+            if engine.approval == nil {
+                Button(state.minimized ? "Expand Widget" : "Minimize Widget") { state.minimized.toggle() }
+            }
+            Divider()
+        }
+        Button("Settings…") { model.openSettings?("models") }
+        Button(session.on ? "End Session" : "Close") { end() }
     }
 
     private var full: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                Pulse(level: session.level, look: look)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(look.word).font(.system(size: 11, weight: .semibold)).foregroundStyle(look.color)
-                    Text(headline).font(.system(size: 13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 6)
-                if session.on {
-                    if case .paused = engine.phase { RoundButton(symbol: "play.fill", label: "Continue", tint: .listen, filled: true) { engine.control(.resume) } }
-                    if busy || engine.hasSuspendedTask { RoundButton(symbol: "stop.fill", label: "Stop the task (or press Esc twice)", tint: .broken, filled: true) { engine.control(.stop) } }
-                    if session.typedOnly == false { RoundButton(symbol: session.muted ? "mic.slash.fill" : "mic.fill", label: session.muted ? "Turn the microphone on (⌘D)" : "Turn the microphone off (⌘D)", tint: session.muted ? .hold : .listen) { session.mute(!session.muted) }.keyboardShortcut("d") }
-                    RoundButton(symbol: "keyboard", label: "Type instead") { state.typing.toggle(); typing = state.typing }
-                    RoundButton(symbol: state.open ? "chevron.up" : "chevron.down", label: state.open ? "Hide details" : "Show details") { state.open.toggle() }
-                    RoundButton(symbol: "minus", label: "Minimize; the session goes on") { state.minimized = true }
-                }
-                RoundButton(symbol: "xmark", label: session.on ? "End the session" : "Close") { end() }
+        VStack(spacing: 6) {
+            VoiceBar(caption: caption, liveTranscript: !engine.hearing.isEmpty,
+                     mic: !session.on || session.typedOnly ? .unavailable : session.muted ? .muted : .live,
+                     level: session.level, canType: session.on, stoppingTask: canStop, paused: paused,
+                     typing: $state.typing, draft: $state.draft,
+                     mute: { session.mute(!session.muted) }, submit: send, resume: { engine.control(.resume) },
+                     stop: { if canStop { engine.control(.stop) } else { end() } })
+                .contextMenu { options }
+            if let a = engine.approval {
+                ApprovalCard(a: a, yes: { engine.approveByHand(a.id) }, no: { engine.reject() })
+                    .padding(6).frame(width: 380)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            } else if let text = message, !text.isEmpty {
+                response(text)
             }
-            if !engine.hearing.isEmpty {
-                Text(engine.hearing).font(.system(size: 13, design: .rounded)).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel("You: \(engine.hearing)")
+            if state.open && session.on {
+                details.padding(14).frame(width: 380)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
             }
-            if let a = engine.approval { ApprovalCard(a: a, yes: { engine.approveByHand(a.id) }, no: { engine.reject() }) }
-            if state.typing, session.on {
-                TextField("Type a request, a correction or a question", text: $state.draft, axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...5)
-                    .padding(9).background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.06)))
-                    .focused($typing)
-                    .onSubmit { let t = state.draft.trimmingCharacters(in: .whitespacesAndNewlines); state.draft = ""; if !t.isEmpty { engine.type(t) } }
-                    .onExitCommand { state.draft = "" }
-                    .onAppear { typing = true }
-            }
-            if state.open, session.on { details }
-            if state.notice != nil { Button("Open Settings") { model.openSettings?("models"); end() } }
         }
-        .padding(12)
-        .frame(width: 460)
-        .background(shell(18))
+    }
+
+    @ViewBuilder private func response(_ text: String) -> some View {
+        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let width = (text as NSString).size(withAttributes: [.font: font]).width
+        if state.notice == nil && !text.contains("\n") && width < 306 {
+            Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                .fixedSize().padding(.horizontal, 13).frame(height: 28)
+                .background(VoiceSurface(shape: Capsule()))
+                .onTapGesture {
+                    if engine.question == nil && session.trouble == nil { dismissedLine = engine.lines.last?.id }
+                }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ScrollView {
+                    Text(text).font(.system(size: 14)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+                if state.notice != nil {
+                    Button("Open Settings") { model.openSettings?("models"); end() }
+                } else if engine.question == nil, session.trouble == nil, !paused,
+                          let last = engine.lines.last, last.text == text {
+                    Button("Dismiss") { dismissedLine = last.id }.buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }.padding(14).frame(width: 340)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider()
             ScrollViewReader { p in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 5) {

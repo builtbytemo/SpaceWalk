@@ -179,6 +179,7 @@ enum Card {
 
 /// A key goes in and is never shown again.
 struct KeyField: View {
+    @EnvironmentObject var model: Model
     let account: String, title: String
     var optional = false
     @Local private var text = ""
@@ -188,7 +189,7 @@ struct KeyField: View {
         HStack {
             if saved {
                 Label("Key saved in Keychain", systemImage: "key.fill").foregroundStyle(Color.listen)
-                Button("Remove") { Vault.delete(account); saved = false }
+                Button("Remove") { Vault.delete(account); saved = false; model.objectWillChange.send() }
             } else {
                 SecureField("\(title) API key\(optional ? " (if the server needs one)" : "")", text: $text).onSubmit(save)
                 Button("Save", action: save).disabled(text.isEmpty)
@@ -198,7 +199,7 @@ struct KeyField: View {
         .onAppear { saved = Vault.has(account) }
         .onChange(of: account) { _, a in saved = Vault.has(a); text = "" }
     }
-    private func save() { if Vault.save(text, for: account) { saved = true; problem = nil } else { problem = "Keychain refused to save it." }; text = "" }
+    private func save() { if Vault.save(text, for: account) { saved = true; problem = nil; model.objectWillChange.send() } else { problem = "Keychain refused to save it." }; text = "" }
 }
 
 // MARK: - Behaviour, privacy, general
@@ -281,9 +282,11 @@ struct ShortcutRow: View {
     @Local private var monitor: Any?
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            LabeledContent("Start or tuck away") {
+            LabeledContent("Start or collapse SpaceWalk") {
                 Button(recording ? "Press the keys…" : model.settings.shortcut.display) { recording ? stop() : start() }.accessibilityLabel("Shortcut, now \(model.settings.shortcut.words). Click to change.")
             }
+            Text(recording ? "Press a new shortcut or Esc to cancel." : "Press once to start. Press again to collapse or expand the widget. Your session stays active, including the mic if it’s on.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let p = model.shortcutProblem { Text(p).font(.caption).foregroundStyle(Color.broken) }
         }.onDisappear(perform: stop)
     }

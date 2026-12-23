@@ -10,54 +10,112 @@ struct Onboarding: View {
     @Local private var step = 0
     let names = ["Welcome", "Model", "Permissions", "Ready"]
 
+    @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ForEach(0..<4) { i in Capsule().fill(i <= step ? Color.listen : Color.primary.opacity(0.12)).frame(width: i == step ? 28 : 14, height: 4) }
-            }.padding(.top, 34).accessibilityElement(children: .ignore).accessibilityLabel("Step \(step + 1) of 4, \(names[step])")
-            Group { switch step { case 0: welcome; case 1: ScrollView { pick }; case 2: ScrollView { permissions }; default: ready } }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.horizontal, 44).padding(.top, 24)
-            HStack {
-                if step > 0 { Button("Back") { step -= 1 } }
+            HStack(spacing: 8) {
+                Image(nsImage: Comet.image("")).foregroundStyle(Color.listen)
+                Text("SpaceWalk").font(.headline)
                 Spacer()
-                if step < 3 { Button("Continue") { step += 1 }.keyboardShortcut(.defaultAction).disabled(step == 1 && !hasModel) }
-                else { Button("Start") { model.settings.onboarded = true; done() }.keyboardShortcut(.defaultAction).disabled(!model.ready) }
-            }.padding(20)
-        }
+                Text("\(step + 1) of 4").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    ForEach(0..<4) { i in
+                        Capsule().fill(i <= step ? Color.listen : Color.primary.opacity(0.12))
+                            .frame(width: 18, height: 4)
+                    }
+                }.accessibilityHidden(true)
+            }.padding(.top, 32).padding(.bottom, 22)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Group { switch step { case 0: welcome; case 1: pick; case 2: permissions; default: ready } }
+                        .padding(.horizontal, 2).padding(.bottom, 8)
+                }.id(step)
+                .onChange(of: model.settings.active) { _, _ in
+                    guard step == 1 else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(still ? nil : .easeOut(duration: 0.22)) {
+                            proxy.scrollTo("connection", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+            Divider().padding(.vertical, 14)
+            HStack {
+                if step > 0 { Button { step -= 1 } label: { Label("Back", systemImage: "chevron.left") }.buttonStyle(.plain) }
+                Spacer()
+                Button {
+                    if step < 3 { step += 1 }
+                    else { model.settings.onboarded = true; done() }
+                } label: {
+                    HStack { Text(step == 3 ? "Start SpaceWalk" : "Continue"); Image(systemName: "arrow.right") }
+                        .font(.headline).foregroundStyle(Color(0xffffff, 0x052622))
+                        .padding(.horizontal, 18).frame(height: 36).background(Color.listen, in: Capsule())
+                }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
+                    .disabled((step == 1 && !hasModel) || (step == 3 && !model.ready))
+            }.padding(.bottom, 20)
+        }.padding(.horizontal, 32)
+        .background(LinearGradient(colors: [Color.listen.opacity(0.09), .clear], startPoint: .topTrailing, endPoint: .center))
+        .animation(still ? nil : .easeOut(duration: 0.16), value: step)
         .onAppear { if model.settings.onboarded { step = 2 } }
     }
+
+    private func heading(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 26, weight: .bold))
+            Text(detail).font(.system(size: 14)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(.bottom, 4)
+    }
+
+    private var surface: some View {
+        RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.045))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
     private var hasModel: Bool {
         guard let p = model.settings.profile else { return false }
         return !p.planner.kind.needsKey || Vault.has(p.planner.keyAccount)
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Say it, and watch it happen.").font(.system(size: 28, weight: .semibold))
-            Text("Click the menu bar icon once and talk. SpaceWalk starts while you are still speaking, and follows when you change your mind.").font(.title3).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Touch the mouse and it lets go at once.", systemImage: "cursorarrow.motionlines")
-                Label("Press Esc twice, or say “stop”, to end what it is doing.", systemImage: "escape")
-                Label("It asks before it sends, buys, publishes or deletes anything.", systemImage: "hand.raised")
-            }.padding(.top, 8)
+        VStack(alignment: .leading, spacing: 18) {
+            ZStack {
+                LinearGradient(colors: [Color(hex: "101831"), Color(hex: "125455")], startPoint: .bottomLeading, endPoint: .topTrailing)
+                ForEach(0..<4) { i in
+                    Ellipse().stroke(.white.opacity(0.21 - Double(i) * 0.04), lineWidth: 1)
+                        .frame(width: CGFloat(200 + 82*i), height: CGFloat(68 + 24*i)).rotationEffect(.degrees(-16))
+                }
+                ForEach(0..<48) { i in
+                    Circle().fill(.white.opacity(i % 3 == 0 ? 0.8 : 0.35)).frame(width: i % 5 == 0 ? 3 : 1.5)
+                        .offset(x: CGFloat(i*137 % 532 - 266), y: CGFloat(i*i*13 % 126 - 63))
+                }
+                Image(nsImage: Comet.image("")).resizable().frame(width: 51, height: 48)
+                    .foregroundStyle(.white).shadow(color: .mint, radius: 16)
+            }.frame(height: 126).clipShape(RoundedRectangle(cornerRadius: 18)).accessibilityHidden(true)
+            heading("Your Mac, by voice.", "Click the comet in your menu bar and start talking. SpaceWalk can act while you speak, even as you change your mind.")
+            VStack(alignment: .leading, spacing: 15) {
+                Label("Move your mouse to take control.", systemImage: "cursorarrow.motionlines")
+                Label("Press Esc twice or say “stop” to cancel a task.", systemImage: "escape")
+                Label("Review sends, purchases, posts and deletions before they happen.", systemImage: "hand.raised")
+            }.font(.system(size: 13, weight: .medium)).tint(.listen).padding(.top, 4)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var pick: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Which model should do the thinking?").font(.title2.weight(.semibold))
-            Text("You use your own key, billed by the provider. You can change this at any time.").foregroundStyle(.secondary)
+            heading("Choose a model", "Use your own API key or run locally. You can switch later in Settings.")
             ForEach(model.settings.profiles) { p in
                 Button { model.settings.active = p.id } label: {
                     HStack {
-                        Image(systemName: model.settings.active == p.id ? "largecircle.fill.circle" : "circle").foregroundStyle(Color.listen)
+                        Image(systemName: model.settings.active == p.id ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.listen)
                         VStack(alignment: .leading) { Text(p.name).fontWeight(.medium); Text(note(p)).font(.caption).foregroundStyle(.secondary) }
                         Spacer()
-                    }.padding(9).contentShape(Rectangle()).background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(model.settings.active == p.id ? 0.07 : 0.02)))
+                    }.padding(10).contentShape(Rectangle()).background(surface)
+                        .background(Color.listen.opacity(model.settings.active == p.id ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(model.settings.active == p.id ? Color.listen : .clear))
                 }.buttonStyle(.plain).accessibilityAddTraits(model.settings.active == p.id ? .isSelected : [])
             }
             if let i = model.settings.profiles.firstIndex(where: { $0.id == model.settings.active }) {
-                EndpointEditor(title: "", hint: "Save the key, then test it.", e: $model.settings.profiles[i].planner).textFieldStyle(.roundedBorder)
+                EndpointEditor(title: "", hint: hasModel ? "Check that your model responds." : "Save your API key below to continue.", e: $model.settings.profiles[i].planner).textFieldStyle(.roundedBorder).padding(14).background(surface).id("connection")
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -71,20 +129,25 @@ struct Onboarding: View {
 
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Let it see, hear and act").font(.title2.weight(.semibold))
-            Text("macOS asks you for each one. Try them here before you rely on them.").foregroundStyle(.secondary)
-            ForEach(Permission.needed) { PermissionRow(p: $0).padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04))) }
+            heading("Choose what to allow", "Accessibility lets SpaceWalk act. You can type without a microphone.")
+            ForEach(Permission.needed) { PermissionRow(p: $0).padding(14).background(surface) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var ready: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(model.ready ? "You’re set." : "One thing is missing.").font(.title.weight(.semibold))
+            heading(model.ready ? "You’re ready to go" : "Finish setup", "Use the comet in your menu bar or the shortcut below from any app.")
             if !model.ready { Text(model.settings.profile == nil ? "Pick a model." : "Accessibility is needed to act in other apps. Go back one step to allow it.").foregroundStyle(Color.broken) }
             if !Permission.microphone.granted { Label("No microphone, so you will type your requests.", systemImage: "keyboard").foregroundStyle(.secondary) }
-            ShortcutRow()
+            VStack(alignment: .leading, spacing: 12) {
+                ShortcutRow()
+                Divider()
+                Label("Press Esc twice to stop a task. Right-click the widget and choose End Session to disconnect.", systemImage: "stop.circle")
+            }.padding(16).background(surface)
             Toggle("Open at login", isOn: Binding(get: { model.launchesAtLogin }, set: { model.launchesAtLogin = $0 }))
-            Text("First try: “Open Notes”. Then: “scroll down”, “a little more”, “stop”.").foregroundStyle(.secondary)
+                .toggleStyle(.switch)
+            Label("Try “Open Notes” and then “Start a new note.”", systemImage: "text.bubble")
+                .foregroundStyle(Color.listen).padding(.top, 12)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

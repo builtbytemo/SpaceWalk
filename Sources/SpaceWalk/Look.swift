@@ -38,26 +38,30 @@ struct StateLook {
     }
 }
 
-/// Two strokes that lean together: one is you, one is the app. They move with your voice.
-struct Pulse: View {
-    var level: Float
-    var look: StateLook
-    @Environment(\.accessibilityReduceMotion) private var still
-    var body: some View {
-        ZStack {
-            Circle().fill(look.color.opacity(0.16))
-            if look.word == "Listening" {
-                HStack(spacing: 3) {
-                    ForEach(0..<4, id: \.self) { i in
-                        Capsule().fill(look.color).frame(width: 3, height: 6 + CGFloat(still ? 0.3 : level) * [10, 18, 14, 8][i])
-                    }
-                }
-                .animation(.easeOut(duration: 0.09), value: level)
-            } else {
-                Image(systemName: look.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(look.color)
+/// A four-point star with two trailing strokes, drawn at menu-bar scale.
+enum Comet {
+    static func image(_ label: String) -> NSImage {
+        let image = NSImage(size: NSSize(width: 19, height: 18), flipped: false) { _ in
+            NSColor.black.set()
+            let star = NSBezierPath()
+            star.move(to: NSPoint(x: 12, y: 17))
+            for (x,y) in [(19,10),(12,3),(5,10),(12,17)] {
+                let center = NSPoint(x: 12, y: 10)
+                star.curve(to: NSPoint(x: x, y: y), controlPoint1: center, controlPoint2: center)
             }
+            star.fill()
+            let trail = NSBezierPath()
+            trail.lineCapStyle = .round
+            trail.lineWidth = 1.7
+            trail.move(to: NSPoint(x: 1.6, y: 2))
+            trail.line(to: NSPoint(x: 7, y: 7.4))
+            trail.move(to: NSPoint(x: 6.4, y: 1.5))
+            trail.line(to: NSPoint(x: 9.2, y: 4.3))
+            trail.stroke()
+            return true
         }
-        .frame(width: 32, height: 32)
-        .accessibilityHidden(true)
+        image.isTemplate = true
+        image.accessibilityDescription = label
+        return image
     }
 }

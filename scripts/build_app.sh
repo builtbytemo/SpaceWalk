@@ -4,7 +4,7 @@
 #   scripts/build_app.sh                                               ad-hoc signature, for this Mac
 set -eu
 cd "$(dirname "$0")/.."
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.3}"
 #   SPACEWALK_HOOKS=1 scripts/build_app.sh    test build with timing and filming hooks, in build/hooks. Never share it.
 if [ "${SPACEWALK_HOOKS:-}" = 1 ]; then OUT="$PWD/build/hooks"; SP="$PWD/.build-hooks"; else OUT="$PWD/build"; SP="$PWD/.build"; fi
 swift build -c release --product SpaceWalk --scratch-path "$SP"
