@@ -4,6 +4,19 @@ import Testing
 
 /// Reported on 23 December 2026: "open WhatsApp" opened WhatsApp and then Safari, which nobody had asked for.
 @MainActor @Suite(.serialized) struct ExtraActionTests {
+    @Test func dismissMissionControlWithoutAdvice() async {
+        for phrase in ["Close Mission Control.", "close machine control", "please exit Mission Control"] {
+            let r = Rig { _, _ in [Self.safari] }
+            r.engine.hear(phrase, final: true)
+            await r.quiet(1400)
+            #expect(r.world.performed == ["Press escape"])
+            #expect(r.planner.asked.isEmpty)
+        }
+        for phrase in ["how do i close mission control", "tell me how to close machine control", "close mission control settings"] {
+            #expect(Grammar.match(phrase, ListenContext()) == nil)
+        }
+    }
+
     static let safari = #"{"do":"open_app","name":"Safari"}"#
 
     @Test func openingOneAppEndsThereHoweverTheModelGoesOn() async {

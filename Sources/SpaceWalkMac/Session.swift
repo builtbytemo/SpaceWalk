@@ -67,6 +67,7 @@ public final class Session: ObservableObject {
     @Published public private(set) var muted = false
     @Published public private(set) var typedOnly = false
     @Published public private(set) var level: Float = 0
+    @Published public private(set) var preview = ""
     @Published public private(set) var trouble: String?
     @Published public private(set) var profile: Profile?
     public private(set) var ears: Ears?
@@ -91,6 +92,7 @@ public final class Session: ObservableObject {
         engine.onSilence = { [weak self] in self?.voice.hush() }
         engine.onTurnEnd = { [weak self] in
             // A late transcription must not start a new order using the previous turn's voice.
+            self?.preview = ""
             self?.engine.voiceAt = nil
             self?.live?.turnEnded()
             self?.ears?.cut()
@@ -129,9 +131,19 @@ public final class Session: ObservableObject {
             let mic = feed ?? { let m = Microphone(); m.cancelsEcho = p.speechOut != .off; return m }()
             let r = Models.recognizer(p)
             let e = Ears(feed: mic, recognizer: r)
-            r.onText = { [weak self] t in Task { @MainActor in
-                guard let self, self.on, !self.voice.isEcho(t), self.spoken(t) else { return }
-                self.engine.hear(t)
+            let streaming = r as? OpenAIEars
+            streaming?.onPreview = { [weak self, weak e] t in Task { @MainActor in
+                guard let self, self.on, !self.muted, self.ears === e else { return }
+                self.preview = t
+                // Emergency controls stay responsive while ordinary words are provisional.
+                if !self.voice.isEcho(t), t.range(of: #"^(stop|pause|freeze|wait)[.!? ]*$"#, options: [.caseInsensitive, .regularExpression]) != nil {
+                    self.engine.control(.freeze)
+                }
+            } }
+            let finalized = streaming != nil
+            r.onText = { [weak self, weak e] t in Task { @MainActor in
+                guard let self, self.on, !self.muted, self.ears === e, !self.voice.isEcho(t), self.spoken(t) else { return }
+                self.engine.hear(t, final: finalized)
             } }
             r.onFailure = { [weak self] f in Task { @MainActor in self?.trouble = f } }
             e.onLevel = { [weak self] l in Task { @MainActor in self?.level = l } }
@@ -209,6 +221,7 @@ public final class Session: ObservableObject {
 
     public func mute(_ m: Bool) {
         guard let e = ears else { return }
+        preview = ""
         muted = m
         level = 0
         e.mute(m)
@@ -217,6 +230,7 @@ public final class Session: ObservableObject {
     /// Closes the microphone, the screen reader's hold on other apps, and every provider connection.
     public func end() {
         guard on else { return }
+        preview = ""
         on = false
         timer?.invalidate(); timer = nil
         engine.end()

@@ -192,7 +192,7 @@ public struct Listener: Sendable {
         }
 
         // 4. Silence ends the turn.
-        if (still >= endMs && hush >= 600) || still >= 3500 || (final && still >= endMs) {
+        if (still >= endMs && hush >= 600) || still >= 3500 {
             out.append(.turnEnded(text: rest.joined(separator: " ")))
             ended = true
         }
@@ -258,6 +258,11 @@ public enum Grammar {
         var p = raw.replacingOccurrences(of: polite, with: "", options: .regularExpression)
         if p.hasSuffix(" please") { p.removeLast(7) }
         guard !p.isEmpty else { return nil }
+
+        // Escape dismisses the overview. A toggle could open it again.
+        if p.range(of: #"^(?:close|exit|dismiss|leave|get out of) (?:the )?(?:mission|machine) control$"#, options: .regularExpression) != nil {
+            return [.press(["escape"])]
+        }
 
         for v in ["open up ", "open ", "launch ", "start ", "switch to ", "go to ", "bring up ", "show me "] where p.hasPrefix(v) {
             var name = String(p.dropFirst(v.count))

@@ -290,6 +290,7 @@ struct OverlayView: View {
         if paused { return "Paused" }
         if case .disconnected = engine.phase { return "Disconnected" }
         if state.notice != nil { return "SpaceWalk" }
+        if !session.preview.isEmpty { return session.preview }
         if !engine.hearing.isEmpty { return engine.hearing }
         if busy { return engine.status.isEmpty ? "Working…" : engine.status }
         if case .connecting = engine.phase { return "Connecting…" }
@@ -330,7 +331,7 @@ struct OverlayView: View {
 
     private var full: some View {
         VStack(spacing: 6) {
-            VoiceBar(caption: caption, liveTranscript: !engine.hearing.isEmpty,
+            VoiceBar(caption: caption, liveTranscript: !session.preview.isEmpty || !engine.hearing.isEmpty,
                      mic: !session.on || session.typedOnly ? .unavailable : session.muted ? .muted : .live,
                      level: session.level, canType: session.on, stoppingTask: canStop, paused: paused,
                      typing: $state.typing, draft: $state.draft,

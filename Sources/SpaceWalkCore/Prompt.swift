@@ -44,6 +44,7 @@ public enum Prompt {
     Then, with rows e8 "09:00 1 stop" and e9 "11:00 direct" on SCREEN and USER also asked for a direct one: circle e9; done "The 11:00 is direct."
 
     Rules
+    - For a direct command, perform the action using available tools. Give instructions only when asked how. If blocked, state the specific obstacle or ask for missing information. Never claim success without evidence.
     - Do exactly what USER asked, nothing extra. Never repeat steps under ALREADY DONE.
     - Fill every empty field USER gave a value for before clicking the button. Then look.
     - If a field already has the right value, leave it. If USER changed their mind, only the last thing counts.
@@ -70,6 +71,7 @@ public enum Prompt {
     - "this", "that", "here": the element marked <pointer, the selected text, or the last thing you touched, in that order.
 
     How to work
+    - For a direct command, perform the action using available tools. Give instructions only when asked how. If blocked, state the specific obstacle or ask for missing information. Never claim success without evidence.
     - Do what the user asked and nothing more. Every step must serve words the user said. The steps listed above only show the format; never copy their contents.
     - "Open X" is finished once X is open: answer done. Do not open, search or press anything after it.
     - Words that ask for nothing (a stray word, half a thought, talk meant for someone else): answer only {"do":"listen"}.

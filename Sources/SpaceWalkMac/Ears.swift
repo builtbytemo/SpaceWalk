@@ -168,6 +168,10 @@ public final class Ears: @unchecked Sendable {
     private let q = DispatchQueue(label: "spacewalk.ears", qos: .userInteractive)
     private var waiting: [(AVAudioPCMBuffer, Bool)] = []
     private var hush = 0.0
+    // Keep the onset of quiet words without streaming the entire idle room.
+    private var lead: [AVAudioPCMBuffer] = []
+    private var leadFrames = 0
+    private var streamingSpeech = false
     private var ready = false, closed = false, heard = false
     public private(set) var muted = false
 
@@ -206,17 +210,43 @@ public final class Ears: @unchecked Sendable {
         }
     }
     private func pass(_ b: AVAudioPCMBuffer, _ voice: Bool) {
+        if recognizer is OpenAIEars && !streamingSpeech {
+            if !voice {
+                lead.append(b)
+                leadFrames += Int(b.frameLength)
+                while leadFrames > 4800 && lead.count > 1 {
+                    leadFrames -= Int(lead.removeFirst().frameLength)
+                }
+                return
+            }
+            for frame in lead { recognizer.feed(frame) }
+            lead.removeAll()
+            leadFrames = 0
+            streamingSpeech = true
+        }
         recognizer.feed(b)
         let before = hush
-        let silenceMs = recognizer is OpenAIEars ? 180.0 : 300.0
+        let silenceMs = recognizer is OpenAIEars ? 350.0 : 300.0
         hush = voice ? 0 : hush + Double(b.frameLength) / b.format.sampleRate * 1000
-        if voice { recognizer.voiced() } else if before < silenceMs, hush >= silenceMs { recognizer.settle() }
+        if voice { recognizer.voiced() } else if before < silenceMs, hush >= silenceMs {
+            streamingSpeech = false
+            recognizer.settle()
+        }
     }
     /// Muting lets go of the microphone itself, not just its sound.
     public func mute(_ on: Bool) {
         guard on != muted, !closed else { return }
         muted = on
-        if on { feed.stop(); recognizer.cut() } else { try? feed.start { [weak self] b in self?.take(b) } }
+        if on {
+            feed.stop()
+            q.sync {
+                waiting.removeAll()
+                lead.removeAll()
+                leadFrames = 0
+                streamingSpeech = false
+                recognizer.cut()
+            }
+        } else { try? feed.start { [weak self] b in self?.take(b) } }
     }
     public func cut() { q.async { self.recognizer.cut() } }
     public func close() {
@@ -408,7 +438,9 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
     let base: String, key: String, model: String
     private let lock = NSLock()
     private var ws: Socket?
-    private var parts: [(id: String, text: String)] = []
+    // Only finalized segments may reach the command listener.
+    public var onPreview: (@Sendable (String) -> Void)?
+    private var parts: [(id: String, text: String, complete: Bool)] = []
     private var closedItems: Set<String> = []
     private var hasVoice = false
     private let language: String?
@@ -426,34 +458,51 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         var tr: [String: Any] = ["model": model]
         if model == "gpt-live-transcribe" {
             tr["delay"] = "medium"
+            tr["keywords"] = ["Mission Control", "Control Center", "Launchpad", "Spotlight", "Finder", "System Settings", "WhatsApp", "Safari", "SpaceWalk"]
             if let language { tr["languages"] = [language] }
         }
-        tr["prompt"] = "Short spoken macOS commands and dictation. Preserve app names and corrections exactly as spoken."
+        tr["prompt"] = "Short macOS voice commands and dictation."
         s.send(["type": "session.update", "session": ["type": "transcription", "audio": ["input": ["format": ["type": "audio/pcm", "rate": 24_000], "transcription": tr, "turn_detection": NSNull()]]]])
         lock.withLock { ws = s }
     }
     private func take(_ m: [String: Any]) {
         let type = m["type"] as? String ?? "", id = m["item_id"] as? String ?? ""
+        var preview: String?, command: String?, failure: String?
         lock.lock()
-        if closedItems.contains(id) { lock.unlock(); return }
-        let previous = parts.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        switch type {
-        case "conversation.item.input_audio_transcription.delta":
-            let d = m["delta"] as? String ?? ""
-            if let i = parts.firstIndex(where: { $0.id == id }) { parts[i].text += d } else { parts.append((id, d)) }
-        case "conversation.item.input_audio_transcription.completed":
-            let t = m["transcript"] as? String ?? ""
-            if let i = parts.firstIndex(where: { $0.id == id }) { parts[i].text = t } else { parts.append((id, t)) }
-        case "conversation.item.input_audio_transcription.failed", "error":
+        defer {
             lock.unlock()
-            let e = m["error"] as? [String: Any]
-            onFailure?("OpenAI transcription: \(e?["message"] as? String ?? "error")".replacingOccurrences(of: key, with: "[key]"))
-            return
-        default: lock.unlock(); return
+            if let preview { onPreview?(preview) }
+            if let command { onText?(command) }
+            if let failure { onFailure?(failure) }
         }
-        let all = parts.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        lock.unlock()
-        if !all.isEmpty && all != previous { onText?(all) }
+        guard !closedItems.contains(id) else { return }
+        if type == "error" || type == "conversation.item.input_audio_transcription.failed" {
+            let e = m["error"] as? [String: Any]
+            if !id.isEmpty {
+                closedItems.insert(id)
+                parts.removeAll { $0.id == id }
+            }
+            preview = ""
+            failure = "OpenAI transcription: \(e?["message"] as? String ?? "error")".replacingOccurrences(of: key, with: "[key]")
+            return
+        }
+        guard !id.isEmpty else { return }
+        let done = type == "conversation.item.input_audio_transcription.completed"
+        guard done || type == "conversation.item.input_audio_transcription.delta" || type == "input_audio_buffer.committed" else { return }
+        // Commit acknowledgments establish order even if finals arrive out of order.
+        if !parts.contains(where: { $0.id == id }) { parts.append((id, "", false)) }
+        guard let i = parts.firstIndex(where: { $0.id == id }), !parts[i].complete else { return }
+        if type == "input_audio_buffer.committed" { return }
+        if done {
+            parts[i].text = m["transcript"] as? String ?? ""
+            parts[i].complete = true
+        } else {
+            parts[i].text += m["delta"] as? String ?? ""
+        }
+        let text = parts.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let ready = parts.allSatisfy(\.complete)
+        preview = ready ? "" : text
+        if ready && !text.isEmpty { command = text }
     }
     public func feed(_ b: AVAudioPCMBuffer) {
         lock.lock(); let s = ws; lock.unlock()

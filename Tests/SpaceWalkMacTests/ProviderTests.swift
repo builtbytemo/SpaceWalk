@@ -175,9 +175,39 @@ import Testing
 
     // MARK: speech to text
 
+    @Test func quietRoomAndShortPauseDoNotCreateExtraCommands() async throws {
+        let server = try MockServer()
+        let sent = Got(), commands = Got(), previews = Got()
+        server.onSocket = { m, send, _ in
+            if m["type"] as? String == "input_audio_buffer.append" {
+                sent.add("audio")
+                if sent.all.count == 1 {
+                    send(["type": "conversation.item.input_audio_transcription.delta", "item_id": "a", "delta": "open mail"])
+                }
+            } else if m["type"] as? String == "input_audio_buffer.commit" {
+                sent.add("commit")
+                send(["type": "conversation.item.input_audio_transcription.completed", "item_id": "a", "transcript": "Close Mission Control."])
+            }
+        }
+        let r = OpenAIEars(key: "k", base: server.base, language: "en")
+        r.onText = { commands.add($0) }
+        r.onPreview = { previews.add($0) }
+        // 600 ms idle, two voiced bursts separated by 240 ms, then silence.
+        let burst = [Int16](repeating: 4000, count: 480 * 6)
+        let samples = [Int16](repeating: 0, count: 480 * 20) + burst + [Int16](repeating: 0, count: 480 * 8) + burst
+        let ears = Ears(feed: RecordedFeed(samples), recognizer: r)
+        try ears.open(hints: [])
+        defer { ears.close() }
+        for _ in 0..<300 where commands.all.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(previews.all == ["open mail", ""])
+        #expect(commands.all == ["Close Mission Control."])
+        #expect(sent.all == Array(repeating: "audio", count: 10 + 6 + 8 + 6 + 12) + ["commit"])
+    }
+
     @Test func englishSpeechAcceptsFinalCorrectionBeforeCut() async throws {
         let s = try MockServer()
-        let got = Got(), settings = Got()
+        let got = Got(), settings = Got(), preview = Got()
         s.onSocket = { m, send, _ in
             if let session = m["session"] as? [String: Any],
                let audio = session["audio"] as? [String: Any],
@@ -197,6 +227,7 @@ import Testing
         let e = OpenAIEars(key: "k", base: s.base, language: "en")
         defer { e.stop() }
         e.onText = { got.add($0) }
+        e.onPreview = { preview.add($0) }
         try await e.start(hints: [])
         let b = AVAudioPCMBuffer(pcmFormat: Sound.format, frameCapacity: 480)!
         b.frameLength = 480
@@ -204,7 +235,8 @@ import Testing
         for _ in 0..<100 where got.all.last != "Open WhatsApp" { try await Task.sleep(nanoseconds: 10_000_000) }
         e.cut()
         try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(got.all == ["open whats up", "Open WhatsApp"])
+        #expect(preview.all == ["open whats up", ""])
+        #expect(got.all == ["Open WhatsApp"])
         #expect(settings.all == ["en", "medium", "commit"])
     }
 
@@ -219,7 +251,9 @@ import Testing
         }
         let e = OpenAIEars(key: "k", base: s.base)
         let got = Got()
-        e.onText = { got.add($0) }
+        let commands = Got()
+        e.onPreview = { got.add($0) }
+        e.onText = { commands.add($0) }
         try await e.start(hints: ["Safari"])
         let b = AVAudioPCMBuffer(pcmFormat: Sound.format, frameCapacity: 480)!; b.frameLength = 480
         e.feed(b); e.voiced()
@@ -228,6 +262,7 @@ import Testing
         e.cut()
         try await Task.sleep(nanoseconds: 150_000_000)
         #expect(got.all.last == "open safari")
+        #expect(commands.all.isEmpty)
         e.stop()
     }
 

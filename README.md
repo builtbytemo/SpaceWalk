@@ -16,7 +16,7 @@ You need Command Line Tools (`xcode-select --install`). Xcode is not needed.
 scripts/build_app.sh
 ```
 
-This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.7.dmg`. If you plan to build more than once, run this first, a single time:
+This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.8.dmg`. If you plan to build more than once, run this first, a single time:
 
 ```bash
 scripts/setup_signing.sh
