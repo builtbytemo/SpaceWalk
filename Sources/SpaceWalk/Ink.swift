@@ -61,9 +61,17 @@ final class Ink: MarkSurface {
         if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.track() } } }
     }
     /// A drawing belongs to a thing, not to a place: it moves with it and goes when it goes.
+    private var tracking = false
     private func track() {
-        for m in marks {
-            guard let now = m.follow(), now.width > 0 else { remove(m); continue }
+        guard !tracking else { return }
+        tracking = true
+        Task {
+            defer { tracking = false }
+            for m in marks {
+            let follow = m.follow
+            let frame = await Task.detached(priority: .utility) { follow() }.value
+            guard marks.contains(where: { $0 === m }) else { continue }
+            guard let now = frame, now.width > 0 else { remove(m); continue }
             if now != m.at {
                 if abs(now.width - m.at.width) > 2 || abs(now.height - m.at.height) > 2 { m.panel.contentView = NSHostingView(rootView: MarkView(kind: m.kind, text: m.text, target: now.size, color: color, ink: words)) }
                 m.at = now
@@ -77,6 +85,7 @@ final class Ink: MarkSurface {
                 x.orderFrontRegardless()
                 m.close = x
             } else if !near, let x = m.close { x.orderOut(nil); m.close = nil }
+        }
         }
         if marks.isEmpty { timer?.invalidate(); timer = nil }
     }

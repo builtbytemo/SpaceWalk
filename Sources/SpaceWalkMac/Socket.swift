@@ -35,7 +35,9 @@ public final class Socket: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     }
     public func open() async throws {
         try await withCheckedThrowingContinuation { k in
-            lock.withLock { opening = k }
+            guard lock.withLock({ if over { return false }; opening = k; return true }) else {
+                k.resume(throwing: CancellationError()); return
+            }
             task.resume()
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in self?.settle(.failure(ProviderFailure.timeout)) }
         }

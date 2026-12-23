@@ -173,18 +173,21 @@ public final class Ears: @unchecked Sendable {
     private var leadFrames = 0
     private var streamingSpeech = false
     private var ready = false, closed = false, heard = false
-    public private(set) var muted = false
+    private var startup: Task<Void, Never>?
+    private var isMuted = false
+    public var muted: Bool { q.sync { isMuted } }
 
     public init(feed: AudioFeed, recognizer: Recognizer) { self.feed = feed; self.recognizer = recognizer }
 
     /// Sound first, recogniser second: words spoken while it loads are kept.
     public func open(hints: [String]) throws {
         try feed.start { [weak self] b in self?.take(b) }
-        Task {
+        startup = Task {
             do {
+                try Task.checkCancellation()
                 try await recognizer.start(hints: hints)
                 q.async {
-                    guard !self.closed else { return }
+                    guard !self.closed else { self.recognizer.stop(); return }
                     for (b, v) in self.waiting { self.pass(b, v) }
                     self.waiting = []
                     self.ready = true
@@ -194,7 +197,7 @@ public final class Ears: @unchecked Sendable {
     }
     private func take(_ b: AVAudioPCMBuffer) {
         q.async {
-            guard !self.closed, !self.muted else { return }
+            guard !self.closed, !self.isMuted else { return }
             if !self.heard { self.heard = true; self.onHearing?() }
             let l = Sound.level(b)
             self.onLevel?(l)
@@ -219,6 +222,7 @@ public final class Ears: @unchecked Sendable {
                 }
                 return
             }
+            recognizer.voiced()
             for frame in lead { recognizer.feed(frame) }
             lead.removeAll()
             leadFrames = 0
@@ -234,24 +238,30 @@ public final class Ears: @unchecked Sendable {
         }
     }
     /// Muting lets go of the microphone itself, not just its sound.
-    public func mute(_ on: Bool) {
-        guard on != muted, !closed else { return }
-        muted = on
+    public func mute(_ on: Bool) throws {
+        guard q.sync(execute: { on != isMuted && !closed }) else { return }
         if on {
-            feed.stop()
             q.sync {
+                isMuted = true
                 waiting.removeAll()
                 lead.removeAll()
                 leadFrames = 0
                 streamingSpeech = false
+                hush = 0
                 recognizer.cut()
             }
-        } else { try? feed.start { [weak self] b in self?.take(b) } }
+            feed.stop()
+        } else {
+            do { try feed.start { [weak self] b in self?.take(b) } }
+            catch { feed.stop(); throw error }
+            q.sync { isMuted = false }
+        }
     }
     public func cut() { q.async { self.recognizer.cut() } }
     public func close() {
         feed.stop()
-        q.sync { closed = true; waiting = [] }
+        startup?.cancel(); startup = nil
+        q.sync { closed = true; waiting = []; lead = [] }
         recognizer.stop()
     }
 }
@@ -441,7 +451,18 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
     // Only finalized segments may reach the command listener.
     public var onPreview: (@Sendable (String) -> Void)?
     private var parts: [(id: String, text: String, complete: Bool)] = []
-    private var closedItems: Set<String> = []
+    private var generation = 0
+    private var pending = [Int]()
+    private var stopped = false
+    private var opening: Socket?
+    private var acknowledged = Set<String>()
+    private var closedItems = [String]()
+    private func retire(_ id: String) {
+        closedItems.append(id)
+        if closedItems.count > 256 { closedItems.removeFirst() }
+    }
+    public var epoch: Int { lock.withLock { generation } }
+    var onCommitted: (@Sendable (String, Int) -> Void)?
     private var hasVoice = false
     private let language: String?
 
@@ -454,32 +475,41 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         let s = try Socket(base + "/realtime?intent=transcription", headers: ["Authorization": "Bearer \(key)"], secret: key)
         s.onMessage = { [weak self] m in self?.take(m) }
         s.onClose = { [weak self] f in self?.onFailure?(f.description) }
-        try await s.open()
+        guard lock.withLock({ if stopped { return false }; opening = s; return true }) else { s.close(); throw CancellationError() }
+        do { try await s.open() } catch { s.close(); throw error }
         var tr: [String: Any] = ["model": model]
         if model == "gpt-live-transcribe" {
             tr["delay"] = "medium"
-            tr["keywords"] = ["Mission Control", "Control Center", "Launchpad", "Spotlight", "Finder", "System Settings", "WhatsApp", "Safari", "SpaceWalk"]
             if let language { tr["languages"] = [language] }
         }
         tr["prompt"] = "Short macOS voice commands and dictation."
         s.send(["type": "session.update", "session": ["type": "transcription", "audio": ["input": ["format": ["type": "audio/pcm", "rate": 24_000], "transcription": tr, "turn_detection": NSNull()]]]])
-        lock.withLock { ws = s }
+        guard lock.withLock({ opening = nil; if stopped { return false }; ws = s; return true }) else {
+            s.close(); throw CancellationError()
+        }
     }
     private func take(_ m: [String: Any]) {
         let type = m["type"] as? String ?? "", id = m["item_id"] as? String ?? ""
         var preview: String?, command: String?, failure: String?
         lock.lock()
         defer {
+            let turn = generation
             lock.unlock()
             if let preview { onPreview?(preview) }
-            if let command { onText?(command) }
+            if let command { onCommitted?(command, turn); onText?(command) }
             if let failure { onFailure?(failure) }
+        }
+        guard !stopped else { return }
+        if type == "input_audio_buffer.committed", !id.isEmpty {
+            guard !pending.isEmpty, !acknowledged.contains(id), !closedItems.contains(id) else { return }
+            guard pending.removeFirst() == generation else { retire(id); return }
+            acknowledged.insert(id)
         }
         guard !closedItems.contains(id) else { return }
         if type == "error" || type == "conversation.item.input_audio_transcription.failed" {
             let e = m["error"] as? [String: Any]
             if !id.isEmpty {
-                closedItems.insert(id)
+                retire(id); acknowledged.remove(id)
                 parts.removeAll { $0.id == id }
             }
             preview = ""
@@ -489,18 +519,28 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         guard !id.isEmpty else { return }
         let done = type == "conversation.item.input_audio_transcription.completed"
         guard done || type == "conversation.item.input_audio_transcription.delta" || type == "input_audio_buffer.committed" else { return }
+        guard acknowledged.contains(id) || (!done && (hasVoice || pending.first == generation)) else { return }
         // Commit acknowledgments establish order even if finals arrive out of order.
-        if !parts.contains(where: { $0.id == id }) { parts.append((id, "", false)) }
+        if type == "input_audio_buffer.committed" {
+            let previous = parts.first { $0.id == id }
+            parts.removeAll { $0.id == id }
+            parts.append(previous ?? (id, "", false))
+            return
+        }
+        if !parts.contains(where: { $0.id == id }) {
+            guard parts.count < 128 else { failure = "Too many unfinished transcripts. Restart listening."; return }
+            parts.append((id, "", false))
+        }
         guard let i = parts.firstIndex(where: { $0.id == id }), !parts[i].complete else { return }
-        if type == "input_audio_buffer.committed" { return }
         if done {
+            acknowledged.remove(id)
             parts[i].text = m["transcript"] as? String ?? ""
             parts[i].complete = true
         } else {
             parts[i].text += m["delta"] as? String ?? ""
         }
         let text = parts.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        let ready = parts.allSatisfy(\.complete)
+        let ready = !pending.contains(generation) && parts.allSatisfy(\.complete)
         preview = ready ? "" : text
         if ready && !text.isEmpty { command = text }
     }
@@ -514,7 +554,9 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
     // corrections. Waiting until cut() discards the final transcript.
     public func settle() {
         let s = lock.withLock { () -> Socket? in
-            guard hasVoice else { return nil }
+            guard hasVoice, !stopped else { return nil }
+            guard pending.count < 64 else { stopped = true; ws?.close(); onFailure?("Transcription stopped responding. Restart the session."); return nil }
+            pending.append(generation)
             hasVoice = false
             return ws
         }
@@ -524,12 +566,20 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         lock.lock()
         let s = hasVoice ? ws : nil
         hasVoice = false
-        closedItems.formUnion(parts.map(\.id))
+        generation += 1
+        for part in parts { retire(part.id) }
+        acknowledged.removeAll()
         parts = []
         lock.unlock()
-        s?.send(["type": "input_audio_buffer.commit"])
+        s?.send(["type": "input_audio_buffer.clear"])
     }
-    public func stop() { lock.lock(); let s = ws; ws = nil; lock.unlock(); s?.close() }
+    public func stop() {
+        lock.lock(); stopped = true; generation += 1
+        let s = ws, connecting = opening
+        ws = nil; opening = nil
+        lock.unlock()
+        connecting?.close(); s?.close()
+    }
 }
 
 // MARK: - Any server with /audio/transcriptions
@@ -542,7 +592,8 @@ public final class ServerEars: Recognizer, @unchecked Sendable {
     let base: String, key: String?, model: String
     private let session = HTTPPlanner.privateSession()
     private let lock = NSLock()
-    private var pcm = Data(), sent = 0, turn = 0, busy = false, closed = false, loud = false
+    private var prefix = "", flushing = false
+    private var pcm = Data(), turn = 0, busy = false, closed = false, loud = false
 
     public init(base: String, key: String?, model: String) {
         self.base = base.hasSuffix("/") ? String(base.dropLast()) : base; self.key = key; self.model = model
@@ -553,18 +604,40 @@ public final class ServerEars: Recognizer, @unchecked Sendable {
     }
     public func feed(_ b: AVAudioPCMBuffer) {
         lock.lock()
+        guard !closed else { lock.unlock(); return }
         if Sound.level(b) > 0.05 { loud = true }
         pcm.append(Sound.bytes(b))
-        if !loud, pcm.count > 16_000 { pcm.removeFirst(pcm.count - 16_000); sent = 0 }     // silence before speech is not sent
-        let due = loud && !busy && !closed && pcm.count - sent > 16_000 && pcm.count < 32_000 * 60
-        if due { busy = true; sent = pcm.count }
-        let d = pcm, mine = turn
+        if !loud, pcm.count > 16_000 { pcm.removeFirst(pcm.count - 16_000) }
+        if pcm.count > 32_000 * 16 {
+            pcm.removeAll(); turn += 1; prefix = ""; loud = false
+            lock.unlock()
+            onFailure?("Transcription server fell behind. Please repeat the request.")
+            return
+        }
+        pump()
         lock.unlock()
-        if due { Task { await ask(d, mine) } }
     }
-    private func ask(_ d: Data, _ mine: Int) async {
-        defer { lock.withLock { busy = false } }
-        var r = URLRequest(url: URL(string: base + "/audio/transcriptions")!)
+    public func settle() { lock.withLock { flushing = loud; pump() } }
+
+    // Keep a short provisional window. Commit its text before retiring those samples.
+    private var sent = 0
+    private func pump() {
+        guard loud, !busy, !closed, flushing || pcm.count - sent >= 16_000 else { return }
+        let count = min(pcm.count, 32_000 * 3)
+        guard count > 0 else { return }
+        let commit = flushing || count == 32_000 * 3
+        let d = Data(pcm.prefix(count)), mine = turn
+        if commit {
+            pcm.removeFirst(count); sent = 0
+            if pcm.isEmpty { loud = false; flushing = false }
+        } else { sent = count }
+        busy = true
+        Task { await ask(d, mine, commit) }
+    }
+    private func ask(_ d: Data, _ mine: Int, _ commit: Bool) async {
+        defer { lock.withLock { busy = false; pump() } }
+        guard let url = URL(string: base + "/audio/transcriptions") else { return }
+        var r = URLRequest(url: url)
         r.httpMethod = "POST"
         r.timeoutInterval = 15
         if let key, !key.isEmpty { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
@@ -578,10 +651,16 @@ public final class ServerEars: Recognizer, @unchecked Sendable {
             let code = (res as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 else { onFailure?("\(provider) answered \(code) to transcription."); return }
             let t = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["text"] as? String ?? ""
-            if lock.withLock({ turn == mine }), !t.isEmpty { onText?(t.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            let words = lock.withLock { () -> String? in
+                guard turn == mine, !closed, !t.isEmpty else { return nil }
+                let result = (prefix + " " + t).trimmingCharacters(in: .whitespacesAndNewlines)
+                if commit { prefix = result }
+                return result
+            }
+            if let words { onText?(words) }
         } catch { onFailure?("Can’t reach \(provider).") }
     }
-    public func cut() { lock.withLock { pcm = Data(); sent = 0; turn += 1; loud = false } }
+    public func cut() { lock.withLock { pcm = Data(); sent = 0; turn += 1; loud = false; flushing = false; prefix = "" } }
     public func stop() { lock.withLock { closed = true; pcm = Data(); turn += 1 } }
 }
 

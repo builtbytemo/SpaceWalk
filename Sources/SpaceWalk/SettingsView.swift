@@ -60,7 +60,7 @@ struct ProfileEditor: View {
                 Spacer()
                 if model.settings.active == p.id { Label("In use", systemImage: "checkmark").foregroundStyle(Color.listen) } else { Button("Use this profile") { model.settings.active = p.id } }
             }
-            EndpointEditor(title: "Planning", hint: "Decides every step. A fast model feels best here.", e: $p.planner)
+            EndpointEditor(profile: p.id, title: "Planning", hint: "Decides every step. A fast model feels best here.", e: $p.planner)
             Toggle("Local only: refuse to start if anything would leave this Mac", isOn: $p.localOnly)
             if let l = p.leak() { Label("\(l) is not on this Mac, so this profile will not start.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.broken) }
             DisclosureGroup("Speech, second models and fallback", isExpanded: $more) {
@@ -77,7 +77,7 @@ struct ProfileEditor: View {
                         }
                         KeyField(account: "openai", title: "OpenAI")
                     }
-                    if p.speechIn == .compatible { TextField("Base URL", text: $p.speechInURL, prompt: Text("http://127.0.0.1:8000/v1")); TextField("Model", text: $p.speechInModel, prompt: Text("whisper-1")) }
+                    if p.speechIn == .compatible { TextField("Base URL", text: $p.speechInURL, prompt: Text("http://127.0.0.1:8000/v1")); TextField("Model", text: $p.speechInModel, prompt: Text("whisper-1")); KeyField(account: Endpoint(.compatible, baseURL: p.speechInURL).account(in: p.id), title: "Transcription", optional: true) }
                     Picker("Spoken replies", selection: $p.speechOut) { ForEach(SpeechOut.allCases, id: \.self) { Text($0.title).tag($0) } }
                     Optional_("Harder steps", "Takes over after a step fails twice.", $p.strong, Endpoint(p.planner.kind))
                     Optional_("Finding targets in pictures", "For planners that can’t see.", $p.vision, Endpoint(.gemini))
@@ -94,7 +94,7 @@ struct ProfileEditor: View {
     func Optional_(_ t: String, _ hint: String, _ e: Binding<Endpoint?>, _ fresh: Endpoint) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle(t, isOn: Binding(get: { e.wrappedValue != nil }, set: { e.wrappedValue = $0 ? fresh : nil }))
-            if e.wrappedValue != nil { EndpointEditor(title: "", hint: hint, e: Binding(get: { e.wrappedValue ?? fresh }, set: { e.wrappedValue = $0 })).padding(.leading, 18) } else { Text(hint).font(.caption).foregroundStyle(.secondary).padding(.leading, 20) }
+            if e.wrappedValue != nil { EndpointEditor(profile: p.id, title: "", hint: hint, e: Binding(get: { e.wrappedValue ?? fresh }, set: { e.wrappedValue = $0 })).padding(.leading, 18) } else { Text(hint).font(.caption).foregroundStyle(.secondary).padding(.leading, 20) }
         }
     }
 }
@@ -122,10 +122,11 @@ struct AppleSpeechRow: View {
 
 struct EndpointEditor: View {
     @EnvironmentObject var model: Model
+    let profile: String
     let title: String, hint: String
     @Binding var e: Endpoint
     @Local private var testing = false
-    var id: String { "\(e.kind.rawValue)|\(e.baseURL)|\(e.model)" }
+    var id: String { "\(profile)|\(e.kind.rawValue)|\(e.baseURL)|\(e.model)|\(e.effort)|\(e.vision)|\(model.keyRevision)" }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !title.isEmpty { Text(title).font(.headline) }
@@ -142,7 +143,7 @@ struct EndpointEditor: View {
                     TextField("$ per million in", value: $e.priceIn, format: .number)
                     TextField("$ per million out", value: $e.priceOut, format: .number)
                 }
-                KeyField(account: e.keyAccount, title: e.kind.title, optional: !e.kind.needsKey)
+                KeyField(account: e.account(in: profile), title: e.kind.title, optional: !e.kind.needsKey)
                 if !e.transportOK { Label("Use https. Plain http is only allowed for this Mac.", systemImage: "lock.open").foregroundStyle(Color.broken) }
             } else if let why = AppleModel.problem { Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Color.broken) }
             HStack(spacing: 10) {
@@ -154,7 +155,7 @@ struct EndpointEditor: View {
     private func test() {
         testing = true
         let e = e, id = id
-        Task { model.probes[id] = await Probe.run(Models.make(e), card: Card.jpeg()); testing = false }
+        Task { model.probes[id] = await Probe.run(Models.make(e, profile: profile), card: Card.jpeg()); testing = false }
     }
 }
 
@@ -200,7 +201,8 @@ struct KeyField: View {
         HStack {
             if saved {
                 Label("Key saved in Keychain", systemImage: "key.fill").foregroundStyle(Color.listen)
-                Button("Remove") { Vault.delete(account); saved = false; model.objectWillChange.send() }
+                Button("Remove") { guard Vault.delete(account) else { problem = "Keychain could not remove the key."; return }
+                    problem = nil; saved = false; model.credentialsChanged() }
             } else {
                 SecureField("\(title) API key\(optional ? " (if the server needs one)" : "")", text: $text).onSubmit(save)
                 Button("Save", action: save).disabled(text.isEmpty)
@@ -211,7 +213,7 @@ struct KeyField: View {
                 HStack {
                     Text("An older SpaceWalk saved a key here that only it can open. Paste your key once more, or bring the old one over: macOS asks for your Mac password this one time, and not after later updates.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Button("Bring it over") { if Vault.bringOver(account) { problem = nil; model.objectWillChange.send() } else { problem = "macOS did not release it." }; look(account) }
+                    Button("Bring it over") { if Vault.bringOver(account) { problem = nil; model.credentialsChanged() } else { problem = "macOS did not release it." }; look(account) }
                 }
             }
         }
@@ -219,7 +221,7 @@ struct KeyField: View {
         .onChange(of: account) { _, a in look(a); text = "" }
     }
     private func look(_ a: String) { saved = Vault.has(a); old = Vault.hasOld(a) }
-    private func save() { if Vault.save(text, for: account) { saved = true; problem = nil; model.objectWillChange.send() } else { problem = "Keychain refused to save it." }; text = "" }
+    private func save() { if Vault.save(text, for: account) { saved = true; problem = nil; model.credentialsChanged() } else { problem = "Keychain refused to save it." }; text = "" }
 }
 
 // MARK: - Behaviour, privacy, general

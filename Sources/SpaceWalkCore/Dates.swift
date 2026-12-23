@@ -23,19 +23,29 @@ public enum Dates {
         func plus(_ n: Int) -> String { iso(cal.date(byAdding: .day, value: n, to: start)!, cal) }
         let wd = cal.component(.weekday, from: start) - 1  // 0 = Sunday
         var found: [(Int, DateMention)] = []
-        let pattern = #"\b(?:(day after tomorrow)|(today|tonight)|(tomorrow)|in (\d{1,2}|a|one|two|three|four|five|six|seven) (day|week)s?|(?:(this|next|coming)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)|(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(january|february|march|april|may|june|july|august|september|october|november|december)|(january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?|(\d{4}-\d{2}-\d{2})|(\d{1,2})/(\d{1,2}))\b"#
+        let pattern = #"\b(?:(day after tomorrow)|(today|tonight)|(tomorrow)|in ([0-9]{1,2}|a|one|two|three|four|five|six|seven) (day|week)s?|(?:(this|next|coming)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)|(?:the\s+)?([0-9]{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(january|february|march|april|may|june|july|august|september|october|november|december)|(january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:the\s+)?([0-9]{1,2})(?:st|nd|rd|th)?|([0-9]{4}-[0-9]{2}-[0-9]{2})|([0-9]{1,2})/([0-9]{1,2}))\b"#
         guard let rx = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = s as NSString
         for m in rx.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             func g(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
-            let phrase = ns.substring(with: m.range)
+            var phrase = ns.substring(with: m.range)
+            var year: Int?
+            if g(8) != nil || g(10) != nil {
+                let tail = ns.substring(from: NSMaxRange(m.range))
+                if let range = tail.range(of: #"^,?\s+[0-9]{4}\b"#, options: .regularExpression) {
+                    phrase += tail[range]
+                    year = Int(tail[range].suffix(4))
+                }
+            }
             var out: DateMention?
             func monthDay(_ mo: Int, _ d: Int) -> String? {
-                var c = cal.dateComponents([.year], from: start)
-                c.month = mo; c.day = d
-                guard (1...31).contains(d), (1...12).contains(mo), var date = cal.date(from: c), cal.component(.day, from: date) == d else { return nil }
-                if date < start { c.year! += 1; date = cal.date(from: c)! }
-                return iso(date, cal)
+                let first = year ?? cal.component(.year, from: start)
+                for y in first...(first + (year == nil ? 8 : 0)) {
+                    let c = DateComponents(year: y, month: mo, day: d)
+                    if let date = cal.date(from: c), cal.dateComponents([.year,.month,.day], from: date) == c,
+                       year != nil || date >= start { return iso(date, cal) }
+                }
+                return nil
             }
             if g(1) != nil { out = .init(phrase: phrase, iso: plus(2)) }
             else if g(2) != nil { out = .init(phrase: phrase, iso: plus(0)) }
@@ -56,7 +66,13 @@ public enum Dates {
                 } else { out = .init(phrase: phrase, iso: plus(ahead)) }
             } else if let d = g(8), let mo = g(9), let v = monthDay(months.firstIndex(of: mo)! + 1, Int(d)!) { out = .init(phrase: phrase, iso: v) }
             else if let mo = g(10), let d = g(11), let v = monthDay(months.firstIndex(of: mo)! + 1, Int(d)!) { out = .init(phrase: phrase, iso: v) }
-            else if let i = g(12) { out = .init(phrase: phrase, iso: i) }
+            else if let i = g(12) {
+                let parts = i.split(separator: "-").compactMap { Int($0) }
+                if parts.count == 3 {
+                    year = parts[0]
+                    if monthDay(parts[1], parts[2]) == i { out = .init(phrase: phrase, iso: i) }
+                }
+            }
             else if let a = g(13), let b = g(14), let x = Int(a), let y = Int(b) {
                 let us = Locale.current.identifier.hasSuffix("US")
                 let first = us ? monthDay(x, y) : monthDay(y, x), second = us ? monthDay(y, x) : monthDay(x, y)
@@ -72,7 +88,7 @@ public enum Dates {
         mentions(in: text, today: today, calendar: calendar).last
     }
 
-    static let isoRx = try! NSRegularExpression(pattern: #"\b\d{4}-\d{2}-\d{2}\b"#)
+    static let isoRx = try! NSRegularExpression(pattern: #"\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b"#)
     public static func isoDates(in s: String) -> [String] {
         let ns = s as NSString
         return isoRx.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }

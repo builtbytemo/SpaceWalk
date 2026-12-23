@@ -37,20 +37,27 @@ public final class InputWatch: @unchecked Sendable {
     public func grace(_ ms: Double) { lock.withLock { graceUntil = Clock.ms() + ms } }
 
     @discardableResult public func start() -> Bool {
-        guard tap == nil else { return true }
+        guard lock.withLock({ tap == nil }) else { return true }
         let ref = Unmanaged.passUnretained(self).toOpaque()
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: UserInputTap.mask, callback: { _, type, ev, ref in
             let me = Unmanaged<InputWatch>.fromOpaque(ref!).takeUnretainedValue()
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = me.tap { CGEvent.tapEnable(tap: t, enable: true) } }
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = me.lock.withLock({ me.tap }) { CGEvent.tapEnable(tap: t, enable: true) } }
             else if let o = UserInputTap.observe(type, ev, time: Clock.ms() / 1000) { me.handle(o) }
             return Unmanaged.passUnretained(ev)
         }, userInfo: ref) else { return false }
-        tap = t
+        lock.withLock { tap = t }
         let th = Thread { [weak self] in
             guard let self else { return }
-            self.loop = CFRunLoopGetCurrent()
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes)
-            CFRunLoopRun()
+            let current = CFRunLoopGetCurrent()
+            guard self.lock.withLock({ () -> Bool in
+                guard self.tap === t else { return false }
+                self.loop = current
+                return true
+            }) else { return }
+            while self.lock.withLock({ self.tap === t }) {
+                CFRunLoopRunInMode(.defaultMode, 1, false)
+            }
         }
         th.name = "spacewalk.input"
         th.qualityOfService = .userInteractive
@@ -58,10 +65,12 @@ public final class InputWatch: @unchecked Sendable {
         return true
     }
     public func stop() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
-        tap = nil
-        if let l = loop { CFRunLoopStop(l) }
-        loop = nil
+        let (old, run) = lock.withLock {
+            defer { tap = nil; loop = nil; busy = false; pointerBusy = false }
+            return (tap, loop)
+        }
+        if let old { CGEvent.tapEnable(tap: old, enable: false); CFMachPortInvalidate(old) }
+        if let run { CFRunLoopStop(run) }
     }
 
     public func handle(_ o: ObservedInput) {

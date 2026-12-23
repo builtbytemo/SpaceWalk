@@ -137,7 +137,7 @@ final class Overlay {
         let z = panel.frame.size
         let s = home.flatMap { h in NSScreen.screens.first { $0.frame.contains(h) } } ?? screen
         let p = home ?? kept?.topCentre(on: s.visibleFrame) ?? top(s)
-        panel.setFrameOrigin(WidgetPlace.inside(NSRect(x: p.x - z.width / 2, y: p.y - z.height, width: z.width, height: z.height), s.visibleFrame).origin)
+        panel.setFrame(WidgetPlace.inside(NSRect(x: p.x - z.width / 2, y: p.y - z.height, width: z.width, height: z.height), s.visibleFrame), display: true)
         publish()
     }
     /// The panel is always exactly as large as what it shows, so it never blocks clicks around it.
@@ -147,7 +147,7 @@ final class Overlay {
         let bounds = (panel.screen ?? screen).visibleFrame
         let x = max(bounds.minX, min(f.midX - s.width / 2, bounds.maxX - s.width))
         let y = max(bounds.minY, min(f.maxY - s.height, bounds.maxY - s.height))
-        panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: s), display: true)
+        panel.setFrame(WidgetPlace.inside(NSRect(origin: NSPoint(x: x, y: y), size: s), bounds), display: true)
         publish()
     }
     private func dragged(_ on: Bool) {
@@ -155,7 +155,7 @@ final class Overlay {
         guard !on else { return }
         dodged = false
         let s = NSScreen.screens.first { $0.frame.contains(panel.pointer()) } ?? panel.screen ?? screen
-        panel.setFrameOrigin(WidgetPlace.inside(panel.frame, s.visibleFrame).origin)
+        panel.setFrame(WidgetPlace.inside(panel.frame, s.visibleFrame), display: true)
         home = NSPoint(x: panel.frame.midX, y: panel.frame.maxY)
         kept = WidgetPlace(of: panel.frame, on: s.visibleFrame)
     }

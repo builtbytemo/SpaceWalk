@@ -10,7 +10,7 @@ public final class ScreenReader: @unchecked Sendable {
     public var maxNodes = 1400
     public var maxMs = 260.0
     /// Local text recognition for windows that expose nothing.
-    public var ocr: ((CGRect, pid_t) async -> [(String, CGRect)])?
+    public var ocr: ((ScreenState) async -> [(String, CGRect)])?
 
     /// Never read, never captured, unless the user removes them.
     public static let privateApps: Set<String> = [
@@ -57,18 +57,21 @@ public final class ScreenReader: @unchecked Sendable {
 
     public func read() async -> ScreenState {
         let (s, thin) = await withCheckedContinuation { k in queue.async { k.resume(returning: self.readNow()) } }
-        guard thin, s.hidden == nil, let ocr else { return s }
+        guard thin, !s.incomplete, !s.elements.contains(where: \.secure), s.hidden == nil, let ocr else { return s }
         var out = s
-        let found = await ocr(s.windowFrame, s.pid)
+        let found = await ocr(s)
         guard !found.isEmpty else { return s }
         out.usedOCR = true
-        out.elements += place(found)
+        out.elements += place(found, s)
         return out
     }
 
     /// Recognised words keep their id while they stay in place.
-    private func place(_ found: [(String, CGRect)]) -> [Element] {
+    private var context = ""
+    private func place(_ found: [(String, CGRect)], _ s: ScreenState) -> [Element] {
         lock.lock(); defer { lock.unlock() }
+        let identity = "\(s.pid)|\(s.window)|\(s.windowFrame)|\(s.url ?? "")"
+        if context != identity { ocrSeen.removeAll(); context = identity }
         var fresh: [(id: String, text: String, frame: CGRect)] = []
         for (t, f) in found {
             let old = ocrSeen.first { $0.text == t && abs($0.frame.midX - f.midX) < 6 && abs($0.frame.midY - f.midY) < 6 }
@@ -180,6 +183,7 @@ public final class ScreenReader: @unchecked Sendable {
         // Open menus hang off the app, not the window.
         if let menu = Self.openMenu(ax) { walker.visit(menu, dialog: nil, web: false, depth: 0) }
         if s.url == nil || s.url!.isEmpty { s.url = walker.url }
+        s.incomplete = walker.incomplete
         s.elements = Self.labelled(walker.out, walker.labels)
 
         if let f = ax.focused, !f.isSecure {
@@ -224,15 +228,20 @@ public final class ScreenReader: @unchecked Sendable {
         let id: (AXUIElement) -> String
         var out: [Element] = []
         var labels: [(String, CGRect)] = []       // plain texts, to name bare fields
+        var incomplete = false
         var seen = 0
         var url: String?
         var clip = CGRect.infinite                // what the scroll areas around the current element let through
 
         /// Adds what matters under `e`. Things fully outside the window are skipped with everything in them.
         mutating func visit(_ e: AXUIElement, dialog: String?, web: Bool, depth: Int) {
-            guard seen < limit, depth < 60, seen == 0 || Clock.ms() < deadline else { return }
+            guard seen < limit, depth < 60, seen == 0 || Clock.ms() < deadline else { incomplete = true; return }
             seen += 1
-            guard let r = ScreenReader.raw(e) else { return }
+            guard let r = ScreenReader.raw(e) else { incomplete = true; return }
+            if r.sub == "AXSecureTextField", r.frame == nil || r.frame!.isEmpty {
+                incomplete = true
+                return
+            }
             var dialog = dialog, web = web
             if r.role == "AXWebArea" {
                 web = true

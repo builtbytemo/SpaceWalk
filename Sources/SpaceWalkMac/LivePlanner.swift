@@ -14,6 +14,9 @@ public final class LivePlanner: PlannerModel, @unchecked Sendable {
     public let compact = false
     private let lock = NSLock()
     private var ws: Socket?
+    private var opening: Socket?
+    private var buffered = [Data?]()
+    private var bufferedBytes = 0
     private var connecting: Task<Socket, Error>?
     private var out: AsyncThrowingStream<PlanEvent, Error>.Continuation?
     private var turn = 0
@@ -29,6 +32,7 @@ public final class LivePlanner: PlannerModel, @unchecked Sendable {
 
     private func socket() async throws -> Socket {
         let t: Task<Socket, Error> = lock.withLock {
+            if closed { return Task { throw CancellationError() } }
             if let s = ws, s.isOpen { return Task { s } }
             if let c = connecting { return c }
             let c = Task { try await self.dial() }
@@ -50,6 +54,8 @@ public final class LivePlanner: PlannerModel, @unchecked Sendable {
         }
         s.onMessage = { [weak self] m in self?.take(m) }
         s.onClose = { [weak self] f in self?.drop(f) }
+        guard lock.withLock({ if closed { return false }; opening = s; return true }) else { s.close(); throw CancellationError() }
+        defer { if lock.withLock({ opening === s }) { s.close() } }
         try await s.open()
         switch vendor {
         case .openai:
@@ -58,39 +64,55 @@ public final class LivePlanner: PlannerModel, @unchecked Sendable {
         case .gemini:
             let act: [String: Any] = ["name": "act", "description": "Run these steps in order. Each item is one JSON object as described in the instructions.",
                                       "parameters": ["type": "OBJECT", "properties": ["steps": ["type": "ARRAY", "items": ["type": "STRING"]]], "required": ["steps"]]]
-            s.send(["setup": ["model": "models/\(endpoint.model)", "generationConfig": ["responseModalities": ["AUDIO"]],
+            try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
+                guard lock.withLock({ if closed { return false }; ready = k; return true }) else { k.resume(throwing: CancellationError()); return }
+                s.send(["setup": ["model": "models/\(endpoint.model)", "generationConfig": ["responseModalities": ["AUDIO"]],
                               "systemInstruction": ["parts": [["text": Prompt.system(compact: false) + "\nAnswer every request by calling act once with the JSON lines as steps. Say nothing."]]],
                               "tools": [["functionDeclarations": [act]]], "realtimeInputConfig": ["automaticActivityDetection": ["disabled": true]],
                               "contextWindowCompression": ["slidingWindow": [String: Any]()]]])
-            try await withCheckedThrowingContinuation { k in
-                lock.withLock { ready = k }
                 DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in
                     guard let self else { return }
-                    let r = self.lock.withLock { () -> CheckedContinuation<Void, Error>? in defer { self.ready = nil }; return self.ready }
+                    let r = self.lock.withLock { () -> CheckedContinuation<Void, Error>? in guard self.opening === s else { return nil }; defer { self.ready = nil }; return self.ready }
                     r?.resume(throwing: ProviderFailure.timeout)
                 }
             }
         }
-        lock.withLock { ws = s }
+        try lock.withLock {
+            guard !closed, s.isOpen else { throw CancellationError() }
+            for chunk in buffered { send(chunk, to: s) }
+            buffered.removeAll(); bufferedBytes = 0
+            opening = nil; ws = s
+        }
         return s
     }
 
     /// The user's voice, as it arrives.
     public func hear(_ b: AVAudioPCMBuffer) {
-        guard let s = lock.withLock({ ws }) else { return }
-        let d = Sound.bytes(b)
+        enqueue(Sound.bytes(b))
+    }
+    private func enqueue(_ chunk: Data?) {
+        lock.withLock {
+            guard !closed else { return }
+            if let ws { send(chunk, to: ws); return }
+            buffered.append(chunk)
+            bufferedBytes += chunk?.count ?? 0
+            while bufferedBytes > 320_000 || buffered.count > 1000 { bufferedBytes -= buffered.removeFirst()?.count ?? 0 }
+        }
+    }
+    private func send(_ chunk: Data?, to s: Socket) {
+        guard let d = chunk else {
+            if vendor == .openai { s.send(["type": "input_audio_buffer.commit"]) }
+            return
+        }
         switch vendor {
         case .openai: s.send(["type": "input_audio_buffer.append", "audio": Sound.to24k(d).base64EncodedString()])
         case .gemini:
-            if !lock.withLock({ () -> Bool in defer { spoke = true }; return spoke }) { s.send(["realtimeInput": ["activityStart": [String: Any]()]]) }
+            if !spoke { spoke = true; s.send(["realtimeInput": ["activityStart": [String: Any]()]]) }
             s.send(["realtimeInput": ["audio": ["mimeType": "audio/pcm;rate=16000", "data": d.base64EncodedString()]]])
         }
     }
     /// The sentence is over; its sound becomes one item of the conversation.
-    public func turnEnded() {
-        guard let s = lock.withLock({ ws }) else { return }
-        if vendor == .openai { s.send(["type": "input_audio_buffer.commit"]) }
-    }
+    public func turnEnded() { enqueue(nil) }
 
     public func stream(_ r: PlanRequest) -> AsyncThrowingStream<PlanEvent, Error> {
         AsyncThrowingStream { c in
@@ -99,7 +121,7 @@ public final class LivePlanner: PlannerModel, @unchecked Sendable {
                 do {
                     let s = try await socket()
                     try Task.checkCancellation()
-                    lock.withLock { out = c }
+                    try lock.withLock { guard !closed, ws === s else { throw CancellationError() }; out = c }
                     switch vendor {
                     case .openai:
                         var parts: [[String: Any]] = endpoint.vision ? r.images.map { ["type": "input_image", "image_url": "data:image/jpeg;base64,\($0.base64EncodedString())"] } : []
@@ -178,7 +200,10 @@ public final class LivePlanner: PlannerModel, @unchecked Sendable {
         if !quiet { end(f) }
     }
     public func close() {
-        lock.lock(); closed = true; let s = ws; ws = nil; lock.unlock()
+        lock.lock(); closed = true; let s = ws, pending = opening, k = ready
+        connecting?.cancel(); ready = nil; ws = nil; opening = nil; buffered.removeAll(); lock.unlock()
+        k?.resume(throwing: CancellationError())
+        pending?.close()
         s?.close()
         end(CancellationError())
     }

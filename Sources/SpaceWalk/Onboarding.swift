@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 import SpaceWalkCore
@@ -114,7 +115,7 @@ struct Onboarding: View {
                 }.buttonStyle(.plain).accessibilityAddTraits(model.settings.active == p.id ? .isSelected : [])
             }
             if let i = model.settings.profiles.firstIndex(where: { $0.id == model.settings.active }) {
-                EndpointEditor(title: "", hint: hasModel ? "Check that your model responds." : "Save your API key below to continue.", e: $model.settings.profiles[i].planner).textFieldStyle(.roundedBorder).padding(14).background(surface).id("connection")
+                EndpointEditor(profile: model.settings.profiles[i].id, title: "", hint: hasModel ? "Check that your model responds." : "Save your API key below to continue.", e: $model.settings.profiles[i].planner).textFieldStyle(.roundedBorder).padding(14).background(surface).id("connection")
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -210,10 +211,10 @@ struct PermissionRow: View {
             let m = Microphone()
             var top: Float = 0
             do {
-                try m.start { b in let l = Sound.level(b); DispatchQueue.main.async { level = l; top = max(top, l) } }
+                try m.start { [weak m] b in let l = Sound.level(b); DispatchQueue.main.async { guard let m, mic === m else { return }; level = l; top = max(top, l) } }
                 mic = m
                 result = "Say something."; good = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { m.stop(); mic = nil; good = top > 0.06; result = good ? "I can hear you." : "No sound arrived. Check the input device in System Settings › Sound." }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { guard mic === m else { return }; m.stop(); mic = nil; good = top > 0.06; result = good ? "I can hear you." : "No sound arrived. Check the input device in System Settings › Sound." }
             } catch { good = false; result = (error as? ProviderFailure)?.description ?? error.localizedDescription }
         }
     }

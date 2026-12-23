@@ -96,7 +96,7 @@ import Testing
         s.reply = { r, _ in
             let b = String(decoding: r.body, as: UTF8.self)
             if b.contains("Which word") { return .events([#"{"choices":[{"delta":{"content":"seven"},"finish_reason":"stop"}]}"#, "[DONE]"]) }
-            return .events([#"{"choices":[{"delta":{"content":"{\"do\":\"click\","}}]}"#, #"{"choices":[{"delta":{"content":"\"target\":\"e1\"}\n"},"finish_reason":"stop"}]}"#, "[DONE]"], gapMs: 10)
+            return .events([#"{"choices":[{"delta":{"content":"{\"do\":\"click\","}}]}"#, #"{"choices":[{"delta":{"content":"\"target\":\"e1\"}\n{\"do\":\"scroll\",\"direction\":\"down\"}\n"},"finish_reason":"stop"}]}"#, "[DONE]"], gapMs: 10)
         }
         let c = await Probe.run(planner(.compatible, s), card: Data([9]))
         #expect(c.reachable && c.actions == .works && c.streaming == .works && c.vision == .works && c.interruption == .works)
@@ -186,6 +186,7 @@ import Testing
                 }
             } else if m["type"] as? String == "input_audio_buffer.commit" {
                 sent.add("commit")
+                send(["type": "input_audio_buffer.committed", "item_id": "a"])
                 send(["type": "conversation.item.input_audio_transcription.completed", "item_id": "a", "transcript": "Close Mission Control."])
             }
         }
@@ -221,6 +222,7 @@ import Testing
             }
             if m["type"] as? String == "input_audio_buffer.commit" {
                 settings.add("commit")
+                send(["type": "input_audio_buffer.committed", "item_id": "a"])
                 send(["type": "conversation.item.input_audio_transcription.completed", "item_id": "a", "transcript": "Open WhatsApp"])
             }
         }

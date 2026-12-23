@@ -22,8 +22,14 @@ public final class Voice: NSObject, AVAudioPlayerDelegate {
             u.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
             synth.speak(u)
         case .openai:
-            guard let key = openaiKey else { onFailure?("OpenAI voice needs a key."); return }
+            guard let key = openaiKey else { saying = ""; onFailure?("OpenAI voice needs a key."); return }
             fetch = Task {
+                defer {
+                    if !Task.isCancelled {
+                        fetch = nil
+                        if player == nil { saying = ""; onFailure?("OpenAI voice failed. The reply is on screen.") }
+                    }
+                }
                 var r = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/speech")!)
                 r.httpMethod = "POST"
                 r.timeoutInterval = 15
@@ -31,9 +37,8 @@ public final class Voice: NSObject, AVAudioPlayerDelegate {
                 r.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 r.httpBody = try? JSONSerialization.data(withJSONObject: ["model": "gpt-4o-mini-tts", "voice": "marin", "input": t, "response_format": "mp3"])
                 guard let (d, res) = try? await HTTPPlanner.privateSession().data(for: r), !Task.isCancelled else { return }
-                guard (res as? HTTPURLResponse)?.statusCode == 200, let p = try? AVAudioPlayer(data: d) else { onFailure?("OpenAI voice failed; the reply is on screen."); return }
-                player = p
-                p.play()
+                guard (res as? HTTPURLResponse)?.statusCode == 200, let p = try? AVAudioPlayer(data: d) else { return }
+                if p.play() { player = p }
             }
         }
     }

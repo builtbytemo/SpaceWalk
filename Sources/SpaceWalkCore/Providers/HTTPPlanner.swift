@@ -159,18 +159,28 @@ public final class HTTPPlanner: PlannerModel, @unchecked Sendable {
                 for p in (c["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? [] where p["thought"] as? Bool != true { text += p["text"] as? String ?? "" }
                 stop = c["finishReason"] as? String ?? stop
             }
-            if !text.isEmpty { return .event(.text(text)) }
             if let stop, stop != "STOP" { throw stop == "MAX_TOKENS" ? ProviderFailure.truncated : ProviderFailure.refused(stop) }
-            return .ignore
+            if !text.isEmpty { return .event(.text(text)) }
+            return usage(kind, e).map(Parsed.event) ?? .ignore
         case .openrouter, .compatible:
-            if let u = e["usage"] as? [String: Any] {
-                return .event(.usage(input: u["prompt_tokens"] as? Int ?? 0, output: u["completion_tokens"] as? Int ?? 0, costUSD: u["cost"] as? Double))
-            }
             let c = (e["choices"] as? [[String: Any]])?.first
+            if let reason = c?["finish_reason"] as? String, reason != "stop" {
+                throw reason == "length" ? ProviderFailure.truncated : ProviderFailure.refused(reason)
+            }
             if let t = (c?["delta"] as? [String: Any])?["content"] as? String, !t.isEmpty { return .event(.text(t)) }
-            return .ignore
+            return usage(kind, e).map(Parsed.event) ?? .ignore
         case .apple: return .ignore
         }
+    }
+
+    private static func usage(_ kind: ProviderKind, _ e: [String: Any]) -> PlanEvent? {
+        if kind == .gemini, let u = e["usageMetadata"] as? [String: Any] {
+            return .usage(input: u["promptTokenCount"] as? Int ?? 0, output: u["candidatesTokenCount"] as? Int ?? 0, costUSD: nil)
+        }
+        if [.openrouter, .compatible].contains(kind), let u = e["usage"] as? [String: Any] {
+            return .usage(input: u["prompt_tokens"] as? Int ?? 0, output: u["completion_tokens"] as? Int ?? 0, costUSD: u["cost"] as? Double)
+        }
+        return nil
     }
 
     /// Whether this event says the answer is whole. Without one, the last line may be cut off.
@@ -179,7 +189,7 @@ public final class HTTPPlanner: PlannerModel, @unchecked Sendable {
         case .openai: return e["type"] as? String == "response.completed"
         case .anthropic: return e["type"] as? String == "message_stop"
         case .gemini: return (e["candidates"] as? [[String: Any]])?.contains { $0["finishReason"] as? String == "STOP" } ?? false
-        case .openrouter, .compatible: return ((e["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String) != nil
+        case .openrouter, .compatible: return ((e["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String) == "stop"
         case .apple: return true
         }
     }
@@ -228,7 +238,10 @@ public final class HTTPPlanner: PlannerModel, @unchecked Sendable {
                         let d = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                         if d == "[DONE]" { whole = true; break }
                         guard let e = (try? JSONSerialization.jsonObject(with: Data(d.utf8))) as? [String: Any] else { continue }
-                        if case .event(let ev) = try Self.parse(endpoint.kind, e) { c.yield(ev) }
+                        if case .event(let ev) = try Self.parse(endpoint.kind, e) {
+                            c.yield(ev)
+                            if case .text = ev, let u = Self.usage(endpoint.kind, e) { c.yield(u) }
+                        }
                         if Self.finishes(endpoint.kind, e) { whole = true }
                     }
                     if !whole { throw ProviderFailure.truncated }
@@ -277,17 +290,29 @@ public enum Probe {
             out.streaming = pieces > 1 ? .works : .fallback
             var s = ActionStream()
             let items = s.feed(text) + s.finish()
-            out.actions = items.contains(.action(.click(.element("e1"), button: "left", count: 1))) ? .works : .unavailable
+            out.actions = items.starts(with: [.action(.click(.element("e1"), button: "left", count: 1))]) && items.dropFirst().contains(where: {
+                if case .action(.scroll(_, _, let dy)) = $0 { return dy > 0 }
+                return false
+            }) ? .works : .unavailable
         } catch {
             out.error = "\(error)"
             return out
         }
         // Interruption: cancel after the first piece and see the stream end at once.
         let stop = Task { () -> Bool in
-            for try await e in m.stream(PlanRequest(system: "Count from 1 to 200, one number per line.", user: "Go", maxTokens: 400)) { if case .text = e { return true } }
-            return false
+            var start: Double?
+            do {
+                for try await e in m.stream(PlanRequest(system: "Count from 1 to 200, one number per line.", user: "Go", maxTokens: 400)) {
+                    if start != nil { return false }
+                    if case .text = e {
+                        start = Clock.ms()
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                }
+            } catch { if start == nil { return false } }
+            return start.map { Clock.ms() - $0 < 250 } ?? false
         }
-        out.interruption = ((try? await stop.value) ?? false) ? .works : .fallback
+        out.interruption = (await stop.value) ? .works : .fallback
         if m.sees, let card {
             var seen = ""
             do {

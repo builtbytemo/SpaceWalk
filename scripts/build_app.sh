@@ -4,7 +4,7 @@
 #   scripts/build_app.sh                                               for this Mac: the "SpaceWalk Local Signing" certificate if there is one, else ad hoc
 set -eu
 cd "$(dirname "$0")/.."
-VERSION="${VERSION:-0.1.9}"
+VERSION="${VERSION:-0.1.10}"
 #   SPACEWALK_HOOKS=1 scripts/build_app.sh    test build with timing and filming hooks, in build/hooks. Never share it.
 if [ "${SPACEWALK_HOOKS:-}" = 1 ]; then OUT="$PWD/build/hooks"; SP="$PWD/.build-hooks"; else OUT="$PWD/build"; SP="$PWD/.build"; fi
 swift build -c release --product SpaceWalk --scratch-path "$SP"

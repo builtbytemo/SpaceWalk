@@ -26,7 +26,7 @@ final class FakeWorld: World, @unchecked Sendable {
                           Element(id: "e3", role: "button", label: "Send"), Element(id: "e9", role: "textfield", label: "Password", secure: true)]
     }
     func observe() async -> ScreenState { state.at = Clock.ms(); return state }
-    func images(around focus: CGRect?) async -> [Data] { [] }
+    func images(_ snapshot: ScreenState, around focus: CGRect?) async -> [Data] { [] }
     func isBrowser(_ b: String) -> Bool { b == "com.apple.Safari" }
 
     func perform(_ a: Action, on e: Element?, to other: Element?, screen: ScreenState, token: DispatchGate.Token, gate: DispatchGate) async -> Outcome {

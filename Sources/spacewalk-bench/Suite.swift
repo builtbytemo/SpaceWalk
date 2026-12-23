@@ -9,7 +9,7 @@ extension Bench {
         if profile != "simulated" {
             guard let p = Profile.defaults.first(where: { $0.id == profile }) else { return print("no such profile: \(profile)") }
             if p.planner.kind != .apple {
-                guard Models.key(p.planner) != nil else { return print("There is no key for \(p.name). Add it in SpaceWalk: Settings › Models.") }
+                guard Models.key(p.planner, profile: p.id) != nil else { return print("There is no key for \(p.name). Add it in SpaceWalk: Settings › Models.") }
                 print("Text read from the practice apps goes to \(p.name). It will cost money.")
             }
         }

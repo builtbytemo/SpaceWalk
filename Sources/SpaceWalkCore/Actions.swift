@@ -108,7 +108,7 @@ public enum ActionParser {
                 if t.isEmpty { return nil }
                 return isID(t) ? .element(t) : .label(t)
             }
-            if let a = raw as? [NSNumber], a.count == 2 {
+            if let a = raw as? [NSNumber], a.count == 2, a.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }) {
                 let x = a[0].doubleValue, y = a[1].doubleValue
                 guard (0...1000).contains(x), (0...1000).contains(y) else { throw ActionError("\(verb): point outside 0...1000") }
                 return .point(x, y)
@@ -132,12 +132,11 @@ public enum ActionParser {
         case "click":
             let b = opt("button") ?? "left"
             guard ["left", "right"].contains(b) else { throw ActionError("click: bad button") }
-            let n = Int(num("count") ?? 1)
-            guard (1...3).contains(n) else { throw ActionError("click: bad count") }
+            guard let n = Int(exactly: num("count") ?? 1), (1...3).contains(n) else { throw ActionError("click: bad count") }
             return .click(try need("target"), button: b, count: n)
         case "hover": return .hover(try need("target"))
         case "scroll":
-            let n = max(1, min(60, Int(abs(num("amount") ?? 5))))
+            let n = Int(max(1, min(60, abs(num("amount") ?? 5))))
             let t = try target("target")
             switch (json["direction"] as? String) ?? "down" {
             case "down": return .scroll(t, dx: 0, dy: n)
@@ -167,7 +166,7 @@ public enum ActionParser {
         case "menu":
             guard let p = json["path"] as? [String], (1...6).contains(p.count), p.allSatisfy({ !$0.isEmpty }) else { throw ActionError("menu: bad path") }
             return .menu(p)
-        case "wait": return .wait(ms: max(50, min(8000, Int(num("ms") ?? 500))), until: opt("until"))
+        case "wait": return .wait(ms: Int(max(50, min(8000, num("ms") ?? 500))), until: opt("until"))
         case "point", "circle", "arrow":
             return .mark(MarkKind(rawValue: verb)!, try need("target"), text: opt("text"))
         case "note": return .mark(.note, try need("target"), text: try str("text"))

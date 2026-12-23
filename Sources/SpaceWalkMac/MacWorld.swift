@@ -16,21 +16,19 @@ public final class MacWorld: World, @unchecked Sendable {
     public let apps = AppIndex()
     public let hands: Hands
     public weak var marks: MarkSurface?
-    private var last = ScreenState()
+
 
     public init(poster: EventPoster = CGEventPoster()) {
         hands = Hands(reader: reader, apps: apps, poster: poster)
-        reader.ocr = { [eyes] f, p in await eyes.words(f, pid: p) }
+        reader.ocr = { [eyes] s in await eyes.readWords(s) }
     }
     public var appNames: [String: String] { apps.names }
     public func isBrowser(_ b: String) -> Bool { AppIndex.isBrowser(b) }
 
     public func observe() async -> ScreenState {
-        let s = await reader.read()
-        last = s
-        return s
+        await reader.read()
     }
-    public func images(around focus: CGRect?) async -> [Data] { await eyes.pictures(last, around: focus) }
+    public func images(_ last: ScreenState, around focus: CGRect?) async -> [Data] { await eyes.pictures(last, around: focus) }
 
     public func perform(_ a: Action, on e: Element?, to other: Element?, screen: ScreenState, token: DispatchGate.Token, gate: DispatchGate) async -> Outcome {
         switch a {
@@ -47,7 +45,7 @@ public final class MacWorld: World, @unchecked Sendable {
             repeat {
                 if !gate.valid(token) { return Outcome(ok: false, effect: "stopped", closed: true) }
                 if let text, await observe().shows(text) { return Outcome(ok: true, effect: "“\(text)” is there") }
-                try? await Task.sleep(nanoseconds: 60_000_000)
+                try? await Task.sleep(nanoseconds: UInt64(max(0, min(60, end - Clock.ms())) * 1_000_000))
             } while Clock.ms() < end
             return text == nil ? Outcome(ok: true, effect: "") : Outcome(ok: false, effect: "“\(text!)” did not appear")
         default:

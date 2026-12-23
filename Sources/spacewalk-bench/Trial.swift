@@ -141,7 +141,7 @@ extension Bench {
             await LabApps.prepare(s.apps, front: s.front)
             let poster = LoggedPoster(), r = Run(poster: poster), feed = ScriptFeed()
             let cloud = profile == "simulated" ? nil : Profile.defaults.first { $0.id == profile }
-            let real: PlannerModel = profile == "simulated" ? SimulatedPlanner(s.plan) : cloud.map { Models.make($0.planner) } ?? AppleModel()
+            let real: PlannerModel = profile == "simulated" ? SimulatedPlanner(s.plan) : cloud.map { Models.make($0.planner, profile: $0.id) } ?? AppleModel()
             (real as? AppleModel)?.prewarm()
             let link = Unreliable(real)
             r.link = link

@@ -90,6 +90,6 @@ enum Bench {
         let s = await w.observe()
         print(s.describe())
         print("frame", s.windowFrame, "default", s.defaultButton ?? "-", "ocr", s.usedOCR)
-        let t = Clock.ms(); let p = await w.images(around: nil); print("picture", p.map(\.count), Int(Clock.ms() - t), "ms")
+        let t = Clock.ms(); let p = await w.images(s, around: nil); print("picture", p.map(\.count), Int(Clock.ms() - t), "ms")
     }
 }

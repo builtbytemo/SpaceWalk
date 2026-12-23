@@ -41,9 +41,9 @@ public struct Settings: Codable, Equatable, Sendable {
 }
 
 public enum Models {
-    public static func key(_ e: Endpoint) -> String? { e.kind == .apple ? nil : Vault.read(e.keyAccount) }
-    public static func make(_ e: Endpoint, key: String? = nil) -> PlannerModel {
-        e.kind == .apple ? AppleModel() : HTTPPlanner(e, key: key ?? Self.key(e))
+    public static func key(_ e: Endpoint, profile: String = "") -> String? { e.kind == .apple ? nil : Vault.read(e.account(in: profile)) }
+    public static func make(_ e: Endpoint, key: String? = nil, profile: String = "") -> PlannerModel {
+        e.kind == .apple ? AppleModel() : HTTPPlanner(e, key: key ?? Self.key(e, profile: profile))
     }
     public static func recognizer(_ p: Profile) -> Recognizer {
         switch p.speechIn {
@@ -51,7 +51,7 @@ public enum Models {
             if #available(macOS 26.0, *) { return DictationEars() }
             return ClassicEars()
         case .openaiLive: return OpenAIEars(key: Vault.read("openai") ?? "", model: p.speechInModel.isEmpty ? "gpt-live-transcribe" : p.speechInModel, language: p.speechLanguage)
-        case .compatible: return ServerEars(base: p.speechInURL, key: Vault.read(Endpoint(.compatible, baseURL: p.speechInURL).keyAccount), model: p.speechInModel)
+        case .compatible: return ServerEars(base: p.speechInURL, key: Vault.read(Endpoint(.compatible, baseURL: p.speechInURL).account(in: p.id)), model: p.speechInModel)
         }
     }
 }
@@ -116,13 +116,16 @@ public final class Session: ObservableObject {
         guard let p = s.profile ?? (planner != nil ? Profile.defaults.first { $0.id == "local" } : nil) else { trouble = "Pick a model first: Settings › Models."; return }
         // Local-only means local-only: refuse to start rather than send anything out.
         if let l = p.leak() { trouble = "“\(p.name)” is set to local only, but \(l) is not on this Mac. Nothing was sent."; return }
+        guard watch.start() else {
+            trouble = "Can’t monitor takeover. Check Accessibility and restart SpaceWalk."
+            return
+        }
         profile = p
         apply(s)
         if let planner { engine.planner = planner; engine.strong = nil; engine.fallback = nil; engine.verifier = nil; engine.locator = nil } else { equip(p) }
         on = true
         muted = false
         watch.grace(1200)
-        if !watch.start() { trouble = "Accessibility permission is missing, so I can’t act or notice when you take over." }
 
         let hears = feed != nil || Permission.microphone.granted
         typedOnly = !hears
@@ -140,16 +143,21 @@ public final class Session: ObservableObject {
                     self.engine.control(.freeze)
                 }
             } }
-            let finalized = streaming != nil
-            r.onText = { [weak self, weak e] t in Task { @MainActor in
-                guard let self, self.on, !self.muted, self.ears === e, !self.voice.isEcho(t), self.spoken(t) else { return }
-                self.engine.hear(t, final: finalized)
+            streaming?.onCommitted = { [weak self, weak e, weak streaming] text, epoch in Task { @MainActor in
+                guard let self, let e, self.on, !self.muted, self.ears === e, streaming?.epoch == epoch,
+                      !self.voice.isEcho(text), self.engine.voiceAt != nil else { return }
+                if self.engine.approval != nil && !self.spoken(text) { return }
+                self.engine.hear(text, final: true)
             } }
-            r.onFailure = { [weak self] f in Task { @MainActor in self?.trouble = f } }
-            e.onLevel = { [weak self] l in Task { @MainActor in self?.level = l } }
-            e.onVoice = { [weak self] in Task { @MainActor in guard let self, !self.voice.isSpeaking else { return }; self.engine.voiceAt = Clock.ms() } }
-            e.onHearing = { [weak self] in Task { @MainActor in
-                guard let self else { return }
+            r.onText = { [weak self, weak e] t in Task { @MainActor in
+                guard let self, let e, !(e.recognizer is OpenAIEars), self.on, !self.muted, self.ears === e, !self.voice.isEcho(t), self.spoken(t) else { return }
+                self.engine.hear(t, final: false)
+            } }
+            r.onFailure = { [weak self, weak e] f in Task { @MainActor in guard let self, let e, self.on, self.ears === e else { return }; self.trouble = f } }
+            e.onLevel = { [weak self, weak e] l in Task { @MainActor in guard let self, let e, self.on, !self.muted, self.ears === e else { return }; self.level = l } }
+            e.onVoice = { [weak self, weak e] in Task { @MainActor in guard let self, let e, self.on, !self.muted, self.ears === e, !self.voice.isSpeaking else { return }; self.engine.voiceAt = Clock.ms() } }
+            e.onHearing = { [weak self, weak e] in Task { @MainActor in
+                guard let self, let e, self.on, !self.muted, self.ears === e else { return }
                 self.listeningAt = Clock.ms()
                 self.engine.ready()
             } }
@@ -186,12 +194,12 @@ public final class Session: ObservableObject {
     }
 
     private func equip(_ p: Profile) {
-        engine.planner = Models.make(p.planner)
-        engine.strong = p.strong.map { Models.make($0) }
-        engine.fallback = p.fallback.map { Models.make($0) }
-        engine.verifier = p.verifier.map { Models.make($0) }
-        engine.locator = p.vision.map { Models.make($0) }
-        if let e = p.live, let k = Models.key(e) {
+        engine.planner = Models.make(p.planner, profile: p.id)
+        engine.strong = p.strong.map { Models.make($0, profile: p.id) }
+        engine.fallback = p.fallback.map { Models.make($0, profile: p.id) }
+        engine.verifier = p.verifier.map { Models.make($0, profile: p.id) }
+        engine.locator = p.vision.map { Models.make($0, profile: p.id) }
+        if let e = p.live, let k = Models.key(e, profile: p.id) {
             let l = LivePlanner(e, key: k)
             live = l
             engine.planner = l
@@ -207,6 +215,7 @@ public final class Session: ObservableObject {
     }
     /// Settings that may change while a session runs.
     public func apply(_ s: Settings) {
+        if on, profile != s.profile { end() }
         engine.instructions = s.guidance
         engine.stepDelayMs = s.speed.delayMs
         world.hands.searchURL = s.searchURL
@@ -222,9 +231,11 @@ public final class Session: ObservableObject {
     public func mute(_ m: Bool) {
         guard let e = ears else { return }
         preview = ""
-        muted = m
-        level = 0
-        e.mute(m)
+        do {
+            try e.mute(m)
+            muted = m
+            level = 0
+        } catch { trouble = "Microphone restart failed. " + error.localizedDescription }
     }
 
     /// Closes the microphone, the screen reader's hold on other apps, and every provider connection.

@@ -18,6 +18,7 @@ public struct WidgetPlace: Equatable, Sendable {
 
     /// Never partly off the screen, where it could not be caught again.
     public static func inside(_ f: CGRect, _ s: CGRect) -> CGRect {
-        CGRect(x: max(s.minX, min(f.minX, s.maxX - f.width)), y: min(max(f.minY, s.minY), s.maxY - f.height), width: f.width, height: f.height)
+        let f = CGRect(origin: f.origin, size: CGSize(width: min(f.width, s.width), height: min(f.height, s.height)))
+        return CGRect(x: max(s.minX, min(f.minX, s.maxX - f.width)), y: min(max(f.minY, s.minY), s.maxY - f.height), width: f.width, height: f.height)
     }
 }

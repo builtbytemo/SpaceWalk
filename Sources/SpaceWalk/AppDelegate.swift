@@ -11,6 +11,12 @@ import SpaceWalkMac
 final class Model: ObservableObject {
     @Published var settings = SpaceWalkMac.Settings.load() { didSet { if settings != oldValue { settings.save(); session.apply(settings); changed?() } } }
     @Published var shortcutProblem: String?
+    var keyRevision = 0
+    func credentialsChanged() {
+        keyRevision += 1
+        probes.removeAll()
+        if session.on { session.end() }
+    }
     @Published var probes: [String: Capabilities] = [:]      // by endpoint
     @Published var totalUSD = UserDefaults.standard.double(forKey: "totalUSD")
     @Published var totalTokens = UserDefaults.standard.integer(forKey: "totalTokens")
@@ -19,7 +25,7 @@ final class Model: ObservableObject {
     var changed: (() -> Void)?
     var openSettings: ((String) -> Void)?
 
-    var hasKey: Bool { settings.profile.map { !$0.planner.kind.needsKey || Vault.has($0.planner.keyAccount) } ?? false }
+    var hasKey: Bool { settings.profile.map { !$0.planner.kind.needsKey || Vault.has($0.planner.account(in: $0.id)) } ?? false }
     var ready: Bool { hasKey && Permission.accessibility.granted }
 
     func setShortcut(_ s: Shortcut) {

@@ -91,7 +91,7 @@ import Testing
         let c = try #require(CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
         let win = CGRect(x: 500, y: 300, width: 100, height: 50)      // Retina: two pixels per point
-        let out = NSBitmapImageRep(cgImage: Eyes.masked(c.makeImage()!, window: win, secure: [CGRect(x: 520, y: 310, width: 30, height: 10)]))
+        let out = NSBitmapImageRep(cgImage: Eyes.masked(c.makeImage()!, window: win, secure: [CGRect(x: 520, y: 310, width: 30, height: 10)])!)
         #expect(out.colorAt(x: 70, y: 30)!.brightnessComponent < 0.05)      // inside the field
         #expect(out.colorAt(x: 180, y: 90)!.brightnessComponent > 0.95)
     }

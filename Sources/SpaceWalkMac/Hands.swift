@@ -13,7 +13,6 @@ public final class Hands: @unchecked Sendable {
     private let queue = DispatchQueue(label: "spacewalk.hands", qos: .userInteractive)
     private let lock = NSLock()
     private var held: (button: MouseButton, from: CGPoint)?
-    private var searchHost: String?
     /// "%s" is the query. The user can choose another engine.
     public var searchURL = "https://www.google.com/search?q=%s"
     /// Set by tests: false means no web page is ever opened.
@@ -46,8 +45,8 @@ public final class Hands: @unchecked Sendable {
                 defer { InjectedInput.shared.end(); self.usingPointer = false }
                 do { k.resume(returning: Outcome(ok: true, effect: try self.act(a, e, other, screen, token, gate))) }
                 catch is DispatchGate.Closed { self.letGo(); k.resume(returning: Outcome(ok: false, effect: "stopped", closed: true)) }
-                catch let t as Trouble { k.resume(returning: Outcome(ok: false, effect: t.why)) }
-                catch { k.resume(returning: Outcome(ok: false, effect: "\(error)")) }
+                catch let t as Trouble { self.letGo(); k.resume(returning: Outcome(ok: false, effect: t.why)) }
+                catch { self.letGo(); k.resume(returning: Outcome(ok: false, effect: "\(error)")) }
             }
         }
     }
@@ -135,16 +134,36 @@ public final class Hands: @unchecked Sendable {
         var none = HeldState()
         let plan = try EventPlanner.plan(.press(keys: k), mapping: nil, held: &none)
         // The whole chord goes out under one lock: a stop can never leave a key down.
-        try g.post(t, "press \(k.joined(separator: "+"))") { for ev in plan { try poster.post(ev, to: .system) } }
+        try g.post(t, "press \(k.joined(separator: "+"))") { try postBalanced(plan) }
     }
+    private func postBalanced(_ events: [OSEvent]) throws {
+        var down = [OSEvent]()
+        do {
+            for event in events {
+                if event.kind == .keyDown || event.kind == .mouseDown { down.append(event) }
+                try poster.post(event, to: .system)
+                if event.kind == .keyUp || event.kind == .mouseUp {
+                    down.removeAll { $0.keyCode == event.keyCode && $0.button == event.button }
+                }
+            }
+        } catch {
+            for var event in down.reversed() {
+                event.kind = event.kind == .keyDown ? .keyUp : .mouseUp
+                event.flags = 0
+                try? poster.post(event, to: .system)
+            }
+            throw error
+        }
+    }
+
     private func click(_ p: CGPoint, _ b: MouseButton, _ n: Int, _ t: DispatchGate.Token, _ g: DispatchGate) throws {
         usingPointer = true
         try g.post(t, "move") { try poster.post(OSEvent(.mouseMove, x: p.x, y: p.y), to: .system) }
         sleep(12)
         for i in 1...n {
             try g.post(t, "click") {
-                try poster.post(OSEvent(.mouseDown, x: p.x, y: p.y, button: b, clickState: i), to: .system)
-                try poster.post(OSEvent(.mouseUp, x: p.x, y: p.y, button: b, clickState: i), to: .system)
+                try postBalanced([OSEvent(.mouseDown, x: p.x, y: p.y, button: b, clickState: i),
+                                  OSEvent(.mouseUp, x: p.x, y: p.y, button: b, clickState: i)])
             }
             if i < n { sleep(40) }
         }
@@ -230,41 +249,32 @@ public final class Hands: @unchecked Sendable {
         }
         let up = until(8000, t, g) { apps.running(name).map { $0.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier || $0.isActive } ?? false }
         if !g.valid(t) { throw DispatchGate.Closed.stale }
-        guard up, let r = apps.running(name) else { throw Trouble(why: "\(name) did not come to the front") }
-        let ax = AXNode.application(pid: r.processIdentifier)
-        _ = until(1500, every: 20, t, g) { ScreenReader.window(of: ax) != nil }
+        guard up, apps.running(name) != nil else { throw Trouble(why: "\(name) did not come to the front") }
         return "\(name) is in front"
     }
 
     private func openURL(_ u: URL, _ s: ScreenState, _ t: DispatchGate.Token, _ g: DispatchGate) throws -> String {
         guard mayOpenWeb else { throw Trouble(why: "there is no web here; use the app on screen") }
         let inBrowser = AppIndex.isBrowser(s.bundle)
-        // A corrected search replaces the page it came from instead of piling up tabs.
-        if inBrowser, let h = searchHost, u.host == h, let now = s.url.flatMap(URL.init(string:)), now.host == h || now.scheme == "about" {
-            try keys(["cmd", "l"], t, g)
-            sleep(60)
-            try put(u.absoluteString, s.pid, t, g)
-            try keys(["return"], t, g)
-        } else {
-            try g.admit(t, "open page")
-            let c = NSWorkspace.OpenConfiguration()
-            c.activates = true
-            if inBrowser, let app = NSRunningApplication(processIdentifier: s.pid)?.bundleURL {
-                NSWorkspace.shared.open([u], withApplicationAt: app, configuration: c)
-            } else { NSWorkspace.shared.open(u, configuration: c) }
-        }
-        searchHost = u.host
+        try g.admit(t, "open page")
+        let c = NSWorkspace.OpenConfiguration()
+        c.activates = true
+        if inBrowser, let app = NSRunningApplication(processIdentifier: s.pid)?.bundleURL {
+            NSWorkspace.shared.open([u], withApplicationAt: app, configuration: c)
+        } else { NSWorkspace.shared.open(u, configuration: c) }
         let ok = until(6000, every: 25, t, g) {
             guard let f = NSWorkspace.shared.frontmostApplication, AppIndex.isBrowser(f.bundleIdentifier ?? "") else { return false }
             guard let w = ScreenReader.window(of: .application(pid: f.processIdentifier)) else { return false }
-            return w.string(kAXDocumentAttribute).flatMap(URL.init(string:))?.host == u.host || Self.webHost(w) == u.host
+            let page = Self.webURL(w) ?? w.string(kAXDocumentAttribute).flatMap(URL.init(string:))
+            return page?.standardized == u.standardized
         }
         if !g.valid(t) { throw DispatchGate.Closed.stale }
-        return ok ? "page is open" : "page is still loading"
+        guard ok else { throw Trouble(why: "could not verify the requested page") }
+        return "page is open"
     }
-    static func webHost(_ w: AXNode) -> String? {
+    static func webURL(_ w: AXNode) -> URL? {
         guard let a = w.first(maxNodes: 250, where: { $0.role == "AXWebArea" }), let v = a.attr(kAXURLAttribute) else { return nil }
-        return ((v as? URL) ?? (v as? String).flatMap(URL.init(string:)))?.host
+        return ((v as? URL) ?? (v as? String).flatMap(URL.init(string:)))
     }
 
     private func focus(_ title: String, _ t: DispatchGate.Token, _ g: DispatchGate) throws -> String {
@@ -340,8 +350,8 @@ public final class Hands: @unchecked Sendable {
         try g.post(t, "move") { try poster.post(OSEvent(.mouseMove, x: a.x, y: a.y), to: .system) }
         sleep(20)
         try g.post(t, "drag start") {
-            try poster.post(OSEvent(.mouseDown, x: a.x, y: a.y), to: .system)
             lock.lock(); held = (.left, a); lock.unlock()
+            try poster.post(OSEvent(.mouseDown, x: a.x, y: a.y), to: .system)
         }
         sleep(60)
         let steps = max(12, min(40, Int(hypot(b.x - a.x, b.y - a.y) / 12)))
@@ -352,8 +362,8 @@ public final class Hands: @unchecked Sendable {
         }
         sleep(60)
         try g.post(t, "drop") {
-            lock.lock(); held = nil; lock.unlock()
             try poster.post(OSEvent(.mouseUp, x: b.x, y: b.y), to: .system)
+            lock.lock(); held = nil; lock.unlock()
         }
         sleep(60)
         if let now = reader.node(e.id)?.frame { return "now at \(Int(now.midX)), \(Int(now.midY))" }
@@ -361,52 +371,48 @@ public final class Hands: @unchecked Sendable {
     }
 
     /// Characters go out in small pieces, each checked against the gate and the app in front.
-    private func put(_ text: String, _ pid: pid_t, _ t: DispatchGate.Token, _ g: DispatchGate) throws {
-        var none = HeldState()
-        for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-            if i > 0 { try keys(["return"], t, g) }
-            for ev in try EventPlanner.plan(.type(text: String(line)), mapping: nil, held: &none) {
-                if frontPid() != pid { throw Trouble(why: "another app came to the front while typing") }
+    private func type(_ text: String, _ e: Element?, _ replace: Bool, _ s: ScreenState, _ t: DispatchGate.Token, _ g: DispatchGate) throws -> String {
+        let app = AXNode.application(pid: s.pid)
+        let target = e.flatMap { reader.node($0.id) }
+        if let e, target == nil || app.focused.map({ CFEqual($0.element, target?.element) }) != true {
+            if let target {
+                try g.admit(t, "focus")
+                target.set(kAXFocusedAttribute, kCFBooleanTrue)
+            }
+            if target == nil || !until(120, t, g, { app.focused.map { CFEqual($0.element, target?.element) } == true }) {
+                let p = try aim(e, s.pid, t, g)
+                try clear(p, s.pid)
+                try click(p, .left, 1, t, g)
+                sleep(80)
+            }
+        }
+        guard let node = target ?? app.focused else { throw Trouble(why: "no focused field") }
+        func safe() -> Bool {
+            frontPid() == s.pid && app.focused.map { !$0.isSecure && CFEqual($0.element, node.element) } == true
+        }
+        guard until(250, t, g, safe), !node.isSecure, let before = node.value else { throw Trouble(why: "could not confirm a readable, unprotected field") }
+        let expected = replace ? text : before + text
+        if before == expected { return "already entered" }
+        // Set the selection explicitly so insertion cannot overwrite a preselected value.
+        var range = CFRange(location: replace ? 0 : before.utf16.count, length: replace ? before.utf16.count : 0)
+        guard let selection = AXValueCreate(.cfRange, &range) else { throw Trouble(why: "cannot select text") }
+        try g.post(t, "select text") {
+            guard safe(), before.isEmpty || node.set(kAXSelectedTextRangeAttribute, selection) else { throw Trouble(why: "could not select the intended text") }
+        }
+        if text.isEmpty || text.contains(where: \.isNewline) {
+            try g.post(t, "insert text") {
+                guard safe(), node.set(kAXSelectedTextAttribute, text as CFString) else { throw Trouble(why: "the field refused direct insertion") }
+            }
+        } else {
+            var none = HeldState()
+            for ev in try EventPlanner.plan(.type(text: text), mapping: nil, held: &none) {
+                guard safe() else { throw Trouble(why: "focus changed during typing") }
                 try g.post(t, "type") { try poster.post(ev, to: .system) }
                 sleep(4)
             }
         }
-    }
-
-    private func type(_ text: String, _ e: Element?, _ replace: Bool, _ s: ScreenState, _ t: DispatchGate.Token, _ g: DispatchGate) throws -> String {
-        let app = AXNode.application(pid: s.pid)
-        guard let e, let node = reader.node(e.id) else {
-            if let f = app.focused, f.isSecure { throw Trouble(why: "that is a password field") }
-            if let e { try click(try aim(e, s.pid, t, g), .left, 1, t, g); sleep(80) }
-            if replace { try keys(["cmd", "a"], t, g) }
-            try put(text, s.pid, t, g)
-            return "typed"
-        }
-        func focused() -> Bool { app.focused.map { CFEqual($0.element, node.element) } ?? false }
-        if !focused() {
-            try g.admit(t, "focus")
-            node.set(kAXFocusedAttribute, kCFBooleanTrue)
-            if !until(120, t, g, focused) {
-                let p = try aim(e, s.pid, t, g)
-                try clear(p, s.pid)
-                try click(p, .left, 1, t, g)
-                _ = until(250, t, g, focused)
-            }
-        }
-        if !g.valid(t) { throw DispatchGate.Closed.stale }
-        if let f = app.focused, f.isSecure { throw Trouble(why: "that is a password field") }
-        let before = node.value ?? ""
-        // A one-line field takes one value; a text area grows where the cursor is unless told to replace.
-        let clears = replace || (!e.multiline && !before.isEmpty)
-        if clears, !before.isEmpty { try keys(["cmd", "a"], t, g); sleep(8) }
-        if text.isEmpty { try keys(["delete"], t, g) } else { try put(text, s.pid, t, g) }
-        let want = text.trimmingCharacters(in: .newlines)
-        func took() -> Bool { let v = node.value ?? ""; return clears || before.isEmpty ? v.trimmingCharacters(in: .newlines) == want : v.contains(want) }
-        if until(700, t, g, took) { return "it now says “\((node.value ?? "").prefix(80))”" }
-        if !g.valid(t) { throw DispatchGate.Closed.stale }
-        let v = node.value ?? ""
-        if e.web || v.contains(want) || node.frame == nil { return "typed; it now says “\(v.prefix(80))”" }
-        throw Trouble(why: "the field says “\(v.prefix(60))” instead")
+        guard until(700, t, g, { node.value == expected }) else { throw Trouble(why: "could not verify the field contents") }
+        return "it now says “\(expected.prefix(80))”"
     }
 
     private func select(_ e: Element, _ text: String?, _ s: ScreenState, _ t: DispatchGate.Token, _ g: DispatchGate) throws -> String {

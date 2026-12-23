@@ -95,7 +95,13 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable, Identifiable 
 
 public struct Endpoint: Codable, Equatable, Hashable, Sendable {
     public var kind: ProviderKind
-    public var model: String
+    public var model: String {
+        didSet {
+            guard oldValue != model else { return }
+            priceIn = Prices.known[model]?.0
+            priceOut = Prices.known[model]?.1
+        }
+    }
     public var baseURL: String
     public var effort: String = ""            // low, medium, high...; empty = fastest the model allows
     public var vision: Bool = true
@@ -117,7 +123,22 @@ public struct Endpoint: Codable, Equatable, Hashable, Sendable {
         return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(h) || h.hasSuffix(".localhost")
     }
     /// Keys are filed by where they are sent, so one server never receives another's key.
-    public var keyAccount: String { kind == .compatible ? "compatible:\(URL(string: baseURL)?.host ?? "")" : kind.rawValue }
+    public var keyAccount: String {
+        guard kind != .apple else { return kind.rawValue }
+        func origin(_ base: String) -> String? {
+            guard let u = URLComponents(string: base), let scheme = u.scheme?.lowercased(),
+                  let host = u.host?.lowercased(), !host.isEmpty, ["https", "http"].contains(scheme) else { return nil }
+            return "\(scheme)://\(host):\(u.port ?? (scheme == "https" ? 443 : 80))"
+        }
+        guard let destination = origin(baseURL) else { return kind.rawValue + ":invalid:" + baseURL }
+        if kind != .compatible && destination == origin(kind.baseURL) { return kind.rawValue }
+        return kind.rawValue + ":" + destination
+    }
+    public func account(in profile: String) -> String {
+        let account = keyAccount
+        // Official vendor accounts remain shared with their built-in speech services.
+        return account == kind.rawValue ? account : "\(profile.utf8.count):\(profile):\(account)"
+    }
     /// Cleartext only to this Mac.
     public var transportOK: Bool { kind == .apple || isLocal || baseURL.lowercased().hasPrefix("https://") }
 }
@@ -208,7 +229,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         case .openaiLive: speech = "api.openai.com"
         case .compatible: speech = URL(string: speechInURL)?.host ?? "not set"
         }
-        let shots = Set(endpoints.filter { $0.role != "Fallback" && $0.endpoint.vision && $0.endpoint.kind != .apple }.map(\.endpoint.host)).sorted()
+        let shots = Set(endpoints.filter { $0.endpoint.vision && $0.endpoint.kind != .apple }.map(\.endpoint.host)).sorted()
         let words = Set(endpoints.map(\.endpoint.host)).sorted()
         return [Flow(what: "Audio", to: ([speech] + (live.map { [$0.host] } ?? [])).joined(separator: ", ")),
                 Flow(what: "Screenshots", to: shots.isEmpty ? "no one" : shots.joined(separator: ", ")),

@@ -42,6 +42,7 @@ public struct ScreenState: Equatable, Sendable {
     public var underPointer: String?     // element id
     public var defaultButton: String?    // element id that Return presses
     public var hidden: String?           // why nothing is shown (private app, protected field)
+    public var incomplete = false
     public var usedOCR = false
     public static let noPermission = "Accessibility permission is missing"
 
@@ -80,17 +81,26 @@ public struct ScreenState: Equatable, Sendable {
             if act.count == 1 { return .one(act[0]) }
             return .many(act.isEmpty ? m : act)
         }
-        return pick(live.filter { Self.fold($0.label) == want })
-            ?? pick(live.filter { Self.fold($0.label).hasPrefix(want) })
-            ?? pick(live.filter { Self.fold($0.label).contains(want) || Self.fold($0.value) == want })
-            ?? .none
+        guard !want.isEmpty else { return .none }
+        var matches = [[Element]](repeating: [], count: 4)
+        for e in live {
+            let l = Self.fold(e.label)
+            if l == want { matches[0].append(e) }
+            else if !e.value.isEmpty && Self.fold(e.value) == want { matches[1].append(e) }
+            else if l.hasPrefix(want) { matches[2].append(e) }
+            else if l.contains(want) { matches[3].append(e) }
+        }
+        return matches.lazy.compactMap(pick).first ?? .none
     }
 
     /// What identifies the thing being approved: the window and everything typed in it.
     /// Any edit to a recipient, a body or the window changes it.
     public var fingerprint: String {
-        ([bundle, window, url ?? ""] + elements.filter { $0.isField || $0.role == "checkbox" || $0.role == "popup" }.map { "\($0.label)=\($0.value)" })
-            .joined(separator: "\u{1f}")
+        var fields = [String(pid), bundle, window, url ?? "", defaultButton ?? "", hidden ?? ""]
+        for e in elements where e.isField || e.isPressable || e.dialog != nil {
+            fields += [e.id, e.role, e.label, e.value, e.dialog ?? "", String(e.enabled), String(e.selected), NSStringFromRect(e.frame)]
+        }
+        return fields.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     /// The list a planner reads. Protected values are never written.
@@ -101,10 +111,9 @@ public struct ScreenState: Equatable, Sendable {
             return "\"" + (one.count > n ? one.prefix(n) + "…" : Substring(one)).replacingOccurrences(of: "\"", with: "'") + "\""
         }
         var out = ["app=\(app) window=\(q(window, 100))" + (url.map { " url=\($0.prefix(200))" } ?? "")]
-        let ranked = elements.enumerated().sorted { a, b in
-            let pa = Self.rank(a.element), pb = Self.rank(b.element)
-            return pa == pb ? a.offset < b.offset : pa < pb
-        }.prefix(maxElements).sorted { $0.offset < $1.offset }
+        var buckets = [[Int]](repeating: [], count: 4)
+        for (index, e) in elements.enumerated() { buckets[Self.rank(e)].append(index) }
+        let ranked = buckets.joined().prefix(max(0, maxElements)).sorted().map { ($0, elements[$0]) }
         for (_, e) in ranked {
             var l = "\(e.id) \(e.role) \(q(e.label, maxValue))"
             if e.secure { l += " (protected: the user types this)" } else if !e.value.isEmpty && e.value != e.label { l += " value=\(q(e.value, maxValue))" }
