@@ -214,7 +214,7 @@ public final class Hands: @unchecked Sendable {
             return "pressed"
         case .menu(let path): return try menu(path, s, t, g)
         case .wait(let ms, _): sleep(Double(min(ms, 50))); return ""
-        case .say, .mark, .clearMarks, .ask, .done, .listen, .look: return ""
+        case .say, .mark, .clearMarks, .ask, .answer, .blocked, .already, .done, .listen, .look: return ""
         }
     }
 

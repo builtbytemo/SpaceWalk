@@ -129,7 +129,7 @@ public final class Engine: ObservableObject {
     private var plannedFinished = false         // and whether the sentence was over by then
     private var replan = false
     private var eager = false           // the speaker paused with nothing left open: plan it all, but wait for the end of the turn where it matters
-    private enum Ending { case look(String?), listen, held, asked, done(String, String?), failed(String) }
+    private enum Ending { case look(String?), listen, held, asked, answer(String), already(String, String), done(String, String?), failed(String) }
     private var ending: Ending?
     private var approvalAnswer: CheckedContinuation<Bool, Never>?
     private var nextID = 1
@@ -233,13 +233,13 @@ public final class Engine: ObservableObject {
         onSilence?()
         var l = Listener()
         let heard = l.hear(text, final: true, at: now(), context)
-        for h in heard { take(h) }
+        for h in heard { take(h, typed: true) }
         if case .control = heard.last, heard.count == 1 { return }
         voiceAt = nil
-        for h in l.tick(at: now() + 10_000, context) { take(h) }
+        for h in l.tick(at: now() + 10_000, context) { take(h, typed: true) }
     }
 
-    private func take(_ h: Heard) {
+    private func take(_ h: Heard, typed: Bool = false) {
         switch h {
         case .control(let c): control(c)
         case .local(let actions, let clause):
@@ -274,7 +274,7 @@ public final class Engine: ObservableObject {
             question = nil
             current = settled
             finished = false
-            eager = listener.quietPlanned
+            eager = typed || listener.quietPlanned
             plan(nil)
         case .turnEnded(let rest):
             trace("turn-end", rest)
@@ -602,6 +602,18 @@ public final class Engine: ObservableObject {
         switch w.action {
         case .listen: finishPlan(.listen); return
         case .look: finishPlan(.look(nil)); return
+        case .answer(let text), .blocked(let text):
+            if early { await hold(w); return }
+            if case .blocked = w.action { finishPlan(.failed(text)) }
+            else { finishPlan(.answer(text)) }
+            return
+        case .already(let say, let expect):
+            if early { await hold(w); return }
+            finishPlan(.already(say, expect))
+            return
+        case .say:
+            // Legacy narration must never count as work or be spoken in place of it.
+            return
         case .ask(let q):
             if early, eager { await hold(w); return }
             finishPlan(.asked); ask(q); return
@@ -708,6 +720,13 @@ public final class Engine: ObservableObject {
             finishPlan(.done(summary ?? "Here it is.", nil))
             return
         }
+        // Never send a shortcut again just because the follow-up observation
+        // could not confirm it. Explicit repetitions belong in the original plan.
+        if !w.local, case .press = w.action, steps.count == roundSteps,
+           steps.dropFirst(carried).last(where: { $0.action.mutates })?.action == w.action {
+            finishPlan(.failed("I already sent that shortcut and couldn’t verify the result."))
+            return
+        }
         let sig = "\(w.action)"
         if steps.suffix(2).filter({ "\($0.action)" == sig }).count == 2, w.action.mutates, !w.local { return failed(w, "already did this twice with no result") }
 
@@ -718,7 +737,6 @@ public final class Engine: ObservableObject {
         let r = await world.perform(w.action, on: element, to: other, screen: screen, token: w.token, gate: gate)
         if r.closed { trace("cut", name); return }
         if case .scroll(_, _, let dy) = w.action, dy != 0 { lastScroll = (now(), dy) }
-        if case .say(let t) = w.action { say(t) }
         if !r.ok { return failed(w, r.effect) }
         trace("did", "\(name) → \(r.effect)")
         if !w.action.isGuidance { log(.step, name) }
@@ -891,8 +909,14 @@ public final class Engine: ObservableObject {
         case .asked:
             phase = .listening
         case .failed(let why): fail(why)
+        case .answer(let text):
+            complete(text, ok: true)
+        case .already(let say, let expect):
+            ending = nil
+            planTask = Task { [weak self] in await self?.check(say, expect, preexisting: true) }
         case .done(let say, let expect):
             guard finished else { phase = .listening; return }
+            guard executed else { repairEmptyPlan(); return }
             ending = nil
             planTask = Task { [weak self] in await self?.check(say, expect) }
         case .listen, .held:
@@ -907,14 +931,30 @@ public final class Engine: ObservableObject {
             else { next(note ?? (idle > 0 ? "Looking again changes nothing. The answer is on SCREEN now: give the last steps, then done." : nil)) }
         case nil:
             if plannedText == nil { phase = .listening; status = ""; return }     // only local commands ran
+            if finished && !executed { repairEmptyPlan(); return }
             if finished { next(steps.count > carried ? "If everything the user asked for is under ALREADY DONE, answer done. Add nothing they did not ask for." : nil) } else { phase = .listening; status = "" }
         }
     }
+    // Only successful actions for this request count. Previous local clauses,
+    // failed attempts (.look), waits and annotations cannot satisfy a command.
+    private var executed: Bool {
+        steps.dropFirst(carried).contains { $0.action.mutates }
+    }
+
+    private func repairEmptyPlan() {
+        guard failures["empty-plan"] == nil else {
+            fail("I couldn’t find an action to carry out that request.")
+            return
+        }
+        failures["empty-plan"] = 1
+        trace("empty-plan", "retry")
+        next("No action completed for the outstanding request. Re-read USER with the fresh screen. For a requested change emit the next executable step, not instructions. Never repeat previous successful steps. For information use answer, for a verified existing result use already, for ambiguity ask, and for a concrete obstacle use blocked.")
+    }
+
     /// What was done, when the model stops without saying so. Only steps whose effect was seen count.
     private var summary: String? {
-        let done = steps.dropFirst(carried).filter { $0.action != .look }
-        guard let last = done.last, steps.last?.text.contains("FAILED") != true else { return nil }
-        if case .mark = last.action, let a = last.text.firstIndex(of: "“"), let b = last.text.firstIndex(of: "”"), a < b { return "Here it is: \(last.text[last.text.index(after: a)..<b])." }
+        let done = steps.dropFirst(carried).filter { $0.action.mutates }
+        guard !done.isEmpty, steps.last?.text.contains("FAILED") != true else { return nil }
         return "Done: " + done.suffix(3).map { String($0.text.dropFirst(2).split(separator: "→")[0]).trimmingCharacters(in: .whitespaces) }.joined(separator: ", ") + "."
     }
     private func next(_ note: String?) {
@@ -924,10 +964,10 @@ public final class Engine: ObservableObject {
     }
 
     /// "Done" is a claim. Check it against the screen before repeating it to the user.
-    private func check(_ say: String, _ expect: String?) async {
+    private func check(_ say: String, _ expect: String?, preexisting: Bool = false) async {
         let mine = planID
         var seen = expect == nil
-        for i in 0..<12 where !seen {
+        for i in 0..<(preexisting ? 1 : 12) where !seen {
             if i > 0 { try? await Task.sleep(nanoseconds: 120_000_000) }
             let s = await world.observe()
             guard mine == planID else { return }
@@ -950,10 +990,19 @@ public final class Engine: ObservableObject {
         guard mine == planID else { return }
         planTask = nil
         if replan { settle(); return }
-        if seen { complete(say, ok: true); return }
-        failures["expect", default: 0] += 1
-        if failures["expect"]! < 3 { next("You said done, but “\(expect!)” is not on screen. If the steps under ALREADY DONE cover the request, answer done without expect. Start nothing new.") }
-        else { complete("I did the steps, but couldn’t confirm “\(expect!)” on screen.", ok: false) }
+        if seen {
+            // A posted shortcut may affect UI outside the captured window.
+            // Without observable proof, describe only what we actually sent.
+            if expect == nil, verifier == nil,
+               case .press(let keys) = steps.last?.action {
+                complete("Pressed " + keys.joined(separator: "+") + ".", ok: true)
+            } else { complete(say, ok: true) }
+            return
+        }
+        if preexisting && !executed { repairEmptyPlan(); return }
+        // The action was dispatched. Absence of expected text is not evidence
+        // that replaying a click or toggling a shortcut would be safe.
+        complete("I did the steps, but couldn’t confirm “\(expect!)” on screen.", ok: false)
     }
 
     private func complete(_ words: String, ok: Bool) {
@@ -1019,7 +1068,7 @@ public final class Engine: ObservableObject {
         case .mark(let k, let t, _): return (k == .circle ? "Circle " : k == .arrow ? "Point an arrow at " : k == .note ? "Add a note at " : "Point at ") + n(e, t)
         case .clearMarks: return "Clear the drawings"
         case .say: return "Reply"
-        case .ask, .done, .listen, .look: return ""
+        case .ask, .answer, .blocked, .already, .done, .listen, .look: return ""
         }
     }
 }

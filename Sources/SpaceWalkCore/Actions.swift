@@ -42,13 +42,16 @@ public enum Action: Equatable, Sendable {
     case say(String)
     // Turn control, never dispatched to the Mac.
     case ask(String)
+    case answer(String)
+    case blocked(String)
+    case already(say: String, expect: String)
     case done(say: String, expect: String?)
     case listen
     case look
 
     public var isControl: Bool {
         switch self {
-        case .ask, .done, .listen, .look: return true
+        case .ask, .answer, .blocked, .already, .done, .listen, .look: return true
         default: return false
         }
     }
@@ -170,6 +173,9 @@ public enum ActionParser {
         case "note": return .mark(.note, try need("target"), text: try str("text"))
         case "clear_marks": return .clearMarks
         case "say": return .say(try str("text"))
+        case "answer": return .answer(try str("text"))
+        case "blocked": return .blocked(try str("reason"))
+        case "already": return .already(say: try str("say"), expect: try str("expect"))
         case "ask": return .ask(try str("text"))
         case "done": return .done(say: opt("say") ?? "Done", expect: opt("expect"))
         case "listen": return .listen

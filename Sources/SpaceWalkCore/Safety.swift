@@ -139,7 +139,7 @@ public enum Safety {
             if case .label(let l) = to, hit(l, "^(trash|bin)$") { return .go(early: false) }   // recoverable
             return .go(early: false)
         case .dragBy, .resizeWindow, .moveWindow, .select: return .go(early: false)
-        case .ask, .done, .listen, .look: return .go(early: true)
+        case .ask, .answer, .blocked, .already, .done, .listen, .look: return .go(early: true)
         }
     }
 

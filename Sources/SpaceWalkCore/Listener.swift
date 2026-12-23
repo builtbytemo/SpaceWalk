@@ -259,11 +259,6 @@ public enum Grammar {
         if p.hasSuffix(" please") { p.removeLast(7) }
         guard !p.isEmpty else { return nil }
 
-        // Escape dismisses the overview. A toggle could open it again.
-        if p.range(of: #"^(?:close|exit|dismiss|leave|get out of) (?:the )?(?:mission|machine) control$"#, options: .regularExpression) != nil {
-            return [.press(["escape"])]
-        }
-
         for v in ["open up ", "open ", "launch ", "start ", "switch to ", "go to ", "bring up ", "show me "] where p.hasPrefix(v) {
             var name = String(p.dropFirst(v.count))
             for a in ["the ", "my "] where name.hasPrefix(a) { name.removeFirst(a.count) }

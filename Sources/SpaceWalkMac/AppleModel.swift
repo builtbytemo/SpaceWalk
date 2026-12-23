@@ -78,7 +78,9 @@ public final class AppleModel: PlannerModel, @unchecked Sendable {
         if !drags && (said("scroll|page down|page up|further|bottom|more") || s.elements.count > 60) { steps.append(step("scroll", [("direction", pick("way", ["down", "up"]))])) }
         if said("press|hit|key|copy|paste|cut|undo|redo|save|close|new|tab|enter|return|escape|command|shortcut|zoom|print") { steps.append(step("press", [("keys", str)])) }
         if said("menu|export|duplicate|file|edit|view|format|insert|zoom|print|save") { steps.append(step("menu", [("path", D(arrayOf: str, minimumElements: 1, maximumElements: 3))])) }
-        steps += [                     step("listen", []), step("done", [("say", str)])]
+        steps += [step("listen", []), step("done", [("say", str)]),
+                  step("answer", [("text", str)]), step("blocked", [("reason", str)]),
+                  step("already", [("say", str), ("expect", str)])]
         if look { steps.append(step("look", [])) }
         if fields.count < 2 || said("web|google|internet|online") { steps.append(step("web_search", [("query", str)])) }
         if !fields.isEmpty { steps.insert(step("type", [("target", pick("field", fields)), ("text", str)]), at: 0) }
