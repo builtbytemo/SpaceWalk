@@ -208,8 +208,9 @@ public final class Ears: @unchecked Sendable {
     private func pass(_ b: AVAudioPCMBuffer, _ voice: Bool) {
         recognizer.feed(b)
         let before = hush
+        let silenceMs = recognizer is OpenAIEars ? 180.0 : 300.0
         hush = voice ? 0 : hush + Double(b.frameLength) / b.format.sampleRate * 1000
-        if voice { recognizer.voiced() } else if before < 300, hush >= 300 { recognizer.settle() }
+        if voice { recognizer.voiced() } else if before < silenceMs, hush >= silenceMs { recognizer.settle() }
     }
     /// Muting lets go of the microphone itself, not just its sound.
     public func mute(_ on: Bool) {
@@ -409,8 +410,11 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
     private var ws: Socket?
     private var parts: [(id: String, text: String)] = []
     private var closedItems: Set<String> = []
+    private var hasVoice = false
+    private let language: String?
 
-    public init(key: String, base: String = "https://api.openai.com/v1", model: String = "gpt-live-transcribe") {
+    public init(key: String, base: String = "https://api.openai.com/v1", model: String = "gpt-live-transcribe", language: String? = nil) {
+        self.language = language
         self.key = key; self.base = base; self.model = model
         provider = URL(string: base)?.host ?? base
     }
@@ -420,7 +424,11 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         s.onClose = { [weak self] f in self?.onFailure?(f.description) }
         try await s.open()
         var tr: [String: Any] = ["model": model]
-        if !hints.isEmpty { tr["prompt"] = "App names that may be said: " + hints.prefix(40).joined(separator: ", ") }
+        if model == "gpt-live-transcribe" {
+            tr["delay"] = "medium"
+            if let language { tr["languages"] = [language] }
+        }
+        tr["prompt"] = "Short spoken macOS commands and dictation. Preserve app names and corrections exactly as spoken."
         s.send(["type": "session.update", "session": ["type": "transcription", "audio": ["input": ["format": ["type": "audio/pcm", "rate": 24_000], "transcription": tr, "turn_detection": NSNull()]]]])
         lock.withLock { ws = s }
     }
@@ -428,6 +436,7 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         let type = m["type"] as? String ?? "", id = m["item_id"] as? String ?? ""
         lock.lock()
         if closedItems.contains(id) { lock.unlock(); return }
+        let previous = parts.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         switch type {
         case "conversation.item.input_audio_transcription.delta":
             let d = m["delta"] as? String ?? ""
@@ -435,7 +444,7 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         case "conversation.item.input_audio_transcription.completed":
             let t = m["transcript"] as? String ?? ""
             if let i = parts.firstIndex(where: { $0.id == id }) { parts[i].text = t } else { parts.append((id, t)) }
-        case "error":
+        case "conversation.item.input_audio_transcription.failed", "error":
             lock.unlock()
             let e = m["error"] as? [String: Any]
             onFailure?("OpenAI transcription: \(e?["message"] as? String ?? "error")".replacingOccurrences(of: key, with: "[key]"))
@@ -444,14 +453,31 @@ public final class OpenAIEars: Recognizer, @unchecked Sendable {
         }
         let all = parts.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         lock.unlock()
-        if !all.isEmpty { onText?(all) }
+        if !all.isEmpty && all != previous { onText?(all) }
     }
     public func feed(_ b: AVAudioPCMBuffer) {
         lock.lock(); let s = ws; lock.unlock()
         s?.send(["type": "input_audio_buffer.append", "audio": Sound.to24k(Sound.bytes(b)).base64EncodedString()])
     }
+    public func voiced() { lock.withLock { hasVoice = true } }
+
+    // Commit at the first speech pause, while this turn can still accept
+    // corrections. Waiting until cut() discards the final transcript.
+    public func settle() {
+        let s = lock.withLock { () -> Socket? in
+            guard hasVoice else { return nil }
+            hasVoice = false
+            return ws
+        }
+        s?.send(["type": "input_audio_buffer.commit"])
+    }
     public func cut() {
-        lock.lock(); let s = ws; closedItems.formUnion(parts.map(\.id)); parts = []; lock.unlock()
+        lock.lock()
+        let s = hasVoice ? ws : nil
+        hasVoice = false
+        closedItems.formUnion(parts.map(\.id))
+        parts = []
+        lock.unlock()
         s?.send(["type": "input_audio_buffer.commit"])
     }
     public func stop() { lock.lock(); let s = ws; ws = nil; lock.unlock(); s?.close() }

@@ -161,6 +161,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var speechIn: SpeechIn = .apple
     public var speechInURL: String = ""
     public var speechInModel: String = ""
+    public var speechLanguage: String?
     public var speechOut: SpeechOut = .off
     public var localOnly = false
 

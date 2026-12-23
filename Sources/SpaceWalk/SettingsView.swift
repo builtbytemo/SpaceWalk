@@ -67,7 +67,16 @@ struct ProfileEditor: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Picker("Speech to text", selection: $p.speechIn) { ForEach(SpeechIn.allCases, id: \.self) { Text($0.title).tag($0) } }
                     if p.speechIn == .apple { AppleSpeechRow() }
-                    if p.speechIn == .openaiLive { TextField("Model", text: $p.speechInModel, prompt: Text("gpt-live-transcribe")); KeyField(account: "openai", title: "OpenAI") }
+                    if p.speechIn == .openaiLive {
+                        TextField("Model", text: $p.speechInModel, prompt: Text("gpt-live-transcribe"))
+                        if p.speechInModel.isEmpty || p.speechInModel == "gpt-live-transcribe" {
+                            Picker("Spoken language", selection: $p.speechLanguage) {
+                                Text("Automatic").tag(String?.none)
+                                Text("English").tag(String?.some("en"))
+                            }
+                        }
+                        KeyField(account: "openai", title: "OpenAI")
+                    }
                     if p.speechIn == .compatible { TextField("Base URL", text: $p.speechInURL, prompt: Text("http://127.0.0.1:8000/v1")); TextField("Model", text: $p.speechInModel, prompt: Text("whisper-1")) }
                     Picker("Spoken replies", selection: $p.speechOut) { ForEach(SpeechOut.allCases, id: \.self) { Text($0.title).tag($0) } }
                     Optional_("Harder steps", "Takes over after a step fails twice.", $p.strong, Endpoint(p.planner.kind))

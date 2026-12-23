@@ -175,6 +175,39 @@ import Testing
 
     // MARK: speech to text
 
+    @Test func englishSpeechAcceptsFinalCorrectionBeforeCut() async throws {
+        let s = try MockServer()
+        let got = Got(), settings = Got()
+        s.onSocket = { m, send, _ in
+            if let session = m["session"] as? [String: Any],
+               let audio = session["audio"] as? [String: Any],
+               let input = audio["input"] as? [String: Any],
+               let tr = input["transcription"] as? [String: Any] {
+                settings.add((tr["languages"] as? [String])?.first ?? "")
+                settings.add(tr["delay"] as? String ?? "")
+            }
+            if m["type"] as? String == "input_audio_buffer.append" {
+                send(["type": "conversation.item.input_audio_transcription.delta", "item_id": "a", "delta": "open whats up"])
+            }
+            if m["type"] as? String == "input_audio_buffer.commit" {
+                settings.add("commit")
+                send(["type": "conversation.item.input_audio_transcription.completed", "item_id": "a", "transcript": "Open WhatsApp"])
+            }
+        }
+        let e = OpenAIEars(key: "k", base: s.base, language: "en")
+        defer { e.stop() }
+        e.onText = { got.add($0) }
+        try await e.start(hints: [])
+        let b = AVAudioPCMBuffer(pcmFormat: Sound.format, frameCapacity: 480)!
+        b.frameLength = 480
+        e.feed(b); e.voiced(); e.settle()
+        for _ in 0..<100 where got.all.last != "Open WhatsApp" { try await Task.sleep(nanoseconds: 10_000_000) }
+        e.cut()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(got.all == ["open whats up", "Open WhatsApp"])
+        #expect(settings.all == ["en", "medium", "commit"])
+    }
+
     @Test func openAITranscriptGrowsAndLateWordsOfAnOldTurnAreDropped() async throws {
         let s = try MockServer()
         s.onSocket = { m, send, _ in
@@ -189,7 +222,7 @@ import Testing
         e.onText = { got.add($0) }
         try await e.start(hints: ["Safari"])
         let b = AVAudioPCMBuffer(pcmFormat: Sound.format, frameCapacity: 480)!; b.frameLength = 480
-        e.feed(b)
+        e.feed(b); e.voiced()
         for _ in 0..<100 where got.all.last != "open safari" { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(got.all.last == "open safari")
         e.cut()

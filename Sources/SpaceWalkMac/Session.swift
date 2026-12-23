@@ -50,7 +50,7 @@ public enum Models {
         case .apple:
             if #available(macOS 26.0, *) { return DictationEars() }
             return ClassicEars()
-        case .openaiLive: return OpenAIEars(key: Vault.read("openai") ?? "", model: p.speechInModel.isEmpty ? "gpt-live-transcribe" : p.speechInModel)
+        case .openaiLive: return OpenAIEars(key: Vault.read("openai") ?? "", model: p.speechInModel.isEmpty ? "gpt-live-transcribe" : p.speechInModel, language: p.speechLanguage)
         case .compatible: return ServerEars(base: p.speechInURL, key: Vault.read(Endpoint(.compatible, baseURL: p.speechInURL).keyAccount), model: p.speechInModel)
         }
     }
@@ -89,7 +89,12 @@ public final class Session: ObservableObject {
         watch.onStop = { [weak self] _ in Task { @MainActor in self?.engine.stop() } }
         engine.onSay = { [weak self] t in self?.voice.say(t) }
         engine.onSilence = { [weak self] in self?.voice.hush() }
-        engine.onTurnEnd = { [weak self] in self?.live?.turnEnded(); self?.ears?.cut() }
+        engine.onTurnEnd = { [weak self] in
+            // A late transcription must not start a new order using the previous turn's voice.
+            self?.engine.voiceAt = nil
+            self?.live?.turnEnded()
+            self?.ears?.cut()
+        }
         engine.onControl = { [weak self] c in
             switch c {
             case .mute: self?.mute(true)
