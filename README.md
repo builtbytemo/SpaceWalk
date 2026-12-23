@@ -64,3 +64,7 @@ python3 scripts/report.py
 - [Benchmark report](docs/BENCHMARKS.md)
 - [How it works, and what came from Freefall](docs/ARCHITECTURE.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## Licence
+
+[MIT](LICENSE). The parts in `Vendor/freefall` come from Freefall and keep [their own MIT licence](Vendor/freefall/LICENSE).
