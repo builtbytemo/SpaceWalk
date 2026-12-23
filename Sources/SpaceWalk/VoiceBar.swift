@@ -144,16 +144,7 @@ struct VoiceBar: View {
                 .contentShape(Rectangle())
         }.disabled(!canType)
             .accessibilityHint("Type a request")
-            .help(liveTranscript || caption.count > 23 ? caption : "Click to type. Right-click for more controls.")
-            .modifier(DraggablePrompt())
-    }
-
-    private struct DraggablePrompt: ViewModifier {
-        @ViewBuilder func body(content: Content) -> some View {
-            if #available(macOS 15, *) {
-                content.simultaneousGesture(WindowDragGesture())
-            } else { content }
-        }
+            .help(liveTranscript || caption.count > 23 ? caption : "Click to type. Drag to move. Right-click for more controls.")
     }
 }
 

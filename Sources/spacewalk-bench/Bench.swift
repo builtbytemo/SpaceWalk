@@ -38,8 +38,19 @@ enum Bench {
         case "demo": try await demo(a[1], Array(a.dropFirst(2)))
         case "idle": await whenIdle()
         case "facts": try facts()
+        case "keys": keys(a.count > 1 ? a[1] : "read")
         case "run": try await suite(Array(a.dropFirst()))
         default: print("usage: spacewalk-bench see <App>")
+        }
+    }
+
+    /// Checks key storage with a made-up key in an account of its own: keys save, then, from another build, keys read; keys delete.
+    static func keys(_ what: String) {
+        let a = "selftest"
+        switch what {
+        case "save": print("saved", Vault.save("made-up-value", for: a))
+        case "delete": print("deleted", Vault.delete(a), "left", Vault.has(a))
+        default: print("has", Vault.has(a), "read", Vault.read(a) == "made-up-value")
         }
     }
 

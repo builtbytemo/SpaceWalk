@@ -1,0 +1,2 @@
+# Signed: must stay the same, byte for byte.
+KeyHolder/SpaceWalkKeys.xpc/** -text

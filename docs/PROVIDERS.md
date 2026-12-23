@@ -2,7 +2,7 @@
 
 Settings › Models. Every profile has one **planner** and may have other models for speech, harder steps, finding targets in pictures, checking results, a fallback and a live session. Changing profile needs no rebuild; it applies from the next session.
 
-Keys go into your login Keychain (service `app.spacewalk.keys`, this Mac only, readable while unlocked). They are never shown again, never logged, and are cut out of error messages.
+Keys go into your login Keychain (service `app.spacewalk.keyholder`, readable while unlocked; see [SIGNING.md](SIGNING.md)). They are never shown again, never logged, and are cut out of error messages.
 
 | Profile | Get a key | Default planner | List price per million tokens, in / out (22 Dec 2026) |
 |---|---|---|---|

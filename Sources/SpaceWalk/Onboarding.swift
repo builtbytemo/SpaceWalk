@@ -56,7 +56,7 @@ struct Onboarding: View {
         }.padding(.horizontal, 32)
         .background(LinearGradient(colors: [Color.listen.opacity(0.09), .clear], startPoint: .topTrailing, endPoint: .center))
         .animation(still ? nil : .easeOut(duration: 0.16), value: step)
-        .onAppear { if model.settings.onboarded { step = 2 } }
+        .onAppear { if model.settings.onboarded { step = model.hasKey ? 2 : 1 } }
     }
 
     private func heading(_ title: String, _ detail: String) -> some View {
@@ -72,8 +72,7 @@ struct Onboarding: View {
     }
 
     private var hasModel: Bool {
-        guard let p = model.settings.profile else { return false }
-        return !p.planner.kind.needsKey || Vault.has(p.planner.keyAccount)
+        model.hasKey
     }
 
     private var welcome: some View {
@@ -130,6 +129,10 @@ struct Onboarding: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Choose what to allow", "Accessibility lets SpaceWalk act. You can type without a microphone.")
+            if model.settings.onboarded, !Permission.accessibility.granted {
+                Label("Already on in System Settings, but not here? That entry belongs to an older copy of SpaceWalk. Click Allow and SpaceWalk replaces it.", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.callout).foregroundStyle(Color.work).fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(Permission.needed) { PermissionRow(p: $0).padding(14).background(surface) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -137,7 +140,7 @@ struct Onboarding: View {
     private var ready: some View {
         VStack(alignment: .leading, spacing: 14) {
             heading(model.ready ? "You’re ready to go" : "Finish setup", "Use the comet in your menu bar or the shortcut below from any app.")
-            if !model.ready { Text(model.settings.profile == nil ? "Pick a model." : "Accessibility is needed to act in other apps. Go back one step to allow it.").foregroundStyle(Color.broken) }
+            if !model.ready { Text(!model.hasKey ? "Go back to Model and pick one, with its key." : "Accessibility is needed to act in other apps. Go back one step to allow it.").foregroundStyle(Color.broken) }
             if !Permission.microphone.granted { Label("No microphone, so you will type your requests.", systemImage: "keyboard").foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 12) {
                 ShortcutRow()
@@ -170,11 +173,14 @@ struct PermissionRow: View {
                 Text(p.title).fontWeight(.medium)
                 Spacer()
                 if ok { Button("Try it") { test() } }
-                else if p.refused || asked { Button("Open System Settings") { NSWorkspace.shared.open(p.settingsURL) } }
+                else if p.refused || asked {
+                    Button("Open System Settings") { NSWorkspace.shared.open(p.settingsURL) }
+                    if p == .screen { Button("Reopen SpaceWalk") { AppDelegate.reopen() } }
+                }
                 else { Button("Allow…") { asked = true; Task { await p.ask(); ok = p.granted } } }
             }
             Text(p.why).font(.caption).foregroundStyle(.secondary)
-            if !ok, asked || p.refused { Text(p == .screen ? "Turn SpaceWalk on in the list, then quit and reopen SpaceWalk." : "Turn SpaceWalk on in the list. If it is already on, switch it off and on again.").font(.caption).foregroundStyle(Color.work) }
+            if !ok, asked || p.refused { Text(p == .screen ? "Turn SpaceWalk on in the list, then click Reopen SpaceWalk." : "Turn SpaceWalk on in the list. This page notices by itself.").font(.caption).foregroundStyle(Color.work) }
             if mic != nil { ProgressView(value: Double(level)).accessibilityLabel("Microphone level") }
             if let r = result { Label(r, systemImage: good ? "checkmark" : "exclamationmark.triangle").font(.caption).foregroundStyle(good ? Color.listen : Color.broken) }
         }

@@ -185,7 +185,9 @@ struct KeyField: View {
     @Local private var text = ""
     @Local private var saved = false
     @Local private var problem: String?
+    @Local private var old = false
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
         HStack {
             if saved {
                 Label("Key saved in Keychain", systemImage: "key.fill").foregroundStyle(Color.listen)
@@ -196,9 +198,18 @@ struct KeyField: View {
             }
             if let problem { Text(problem).foregroundStyle(Color.broken).font(.caption) }
         }
-        .onAppear { saved = Vault.has(account) }
-        .onChange(of: account) { _, a in saved = Vault.has(a); text = "" }
+            if old, !saved {
+                HStack {
+                    Text("An older SpaceWalk saved a key here that only it can open. Paste your key once more, or bring the old one over: macOS asks for your Mac password this one time, and not after later updates.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Bring it over") { if Vault.bringOver(account) { problem = nil; model.objectWillChange.send() } else { problem = "macOS did not release it." }; look(account) }
+                }
+            }
+        }
+        .onAppear { look(account) }
+        .onChange(of: account) { _, a in look(a); text = "" }
     }
+    private func look(_ a: String) { saved = Vault.has(a); old = Vault.hasOld(a) }
     private func save() { if Vault.save(text, for: account) { saved = true; problem = nil; model.objectWillChange.send() } else { problem = "Keychain refused to save it." }; text = "" }
 }
 

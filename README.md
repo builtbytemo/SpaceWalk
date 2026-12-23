@@ -16,7 +16,13 @@ You need Command Line Tools (`xcode-select --install`). Xcode is not needed.
 scripts/build_app.sh
 ```
 
-This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.4.dmg`. Without a certificate the signature is ad hoc: fine on the Mac that built it, but macOS ties permissions to the signature, so after each rebuild you have to allow them again. A self-signed code signing certificate named “SpaceWalk Local Signing” in your Keychain is used if present, and keeps the permissions across rebuilds. To share the app, set `SIGN_IDENTITY` to a Developer ID and notarize the DMG.
+This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.6.dmg`. If you plan to build more than once, run this first, a single time:
+
+```bash
+scripts/setup_signing.sh
+```
+
+It makes a signing certificate in your Keychain, so macOS keeps SpaceWalk's permissions from one build to the next. Move the app to Applications before you open it. [How permissions and keys survive updates](docs/SIGNING.md).
 
 ## First start
 
@@ -29,6 +35,7 @@ This makes `build/SpaceWalk.app` and `build/SpaceWalk-0.1.4.dmg`. Without a cert
 | Start, tuck away, bring back | menu bar icon, or ⌃⌥Space (Setup moves it if macOS already uses it) |
 | Freeze / go on | "wait" / "continue" |
 | Stop the task | "stop", the square while working, or Esc twice within a second |
+| Move the widget | drag it from anywhere on the bar; right-click → Move Back to Top |
 | Take over | move the mouse, click or type |
 | Mute | "mute", the four mic bars, or ⌘D |
 | Type instead | click the prompt and press Return to send |

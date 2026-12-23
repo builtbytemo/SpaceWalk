@@ -71,7 +71,7 @@ Tests are in `Tests/`. Names in `code` starting with a practice app are benchmar
 
 ## What still needs a live run
 
-1. One API key per provider you want: **Test connection**, then `swift run -c release spacewalk-bench run openai` (or `gemini`, `anthropic`, `openrouter`) and `python3 scripts/report.py`. It sends the practice apps' text to that provider and costs money.
+1. One API key per provider you want: **Test connection**, then `scripts/bench.sh run openai` (or `gemini`, `anthropic`, `openrouter`) and `python3 scripts/report.py`. It sends the practice apps' text to that provider and costs money.
 2. The microphone: allow it, then say the train sentence in a normal room.
 3. A Mac with macOS 14 or 15.
 4. Real apps of yours, starting with something harmless.

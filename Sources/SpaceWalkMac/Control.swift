@@ -1,4 +1,5 @@
 import AppKit
+import XPC
 import ApplicationServices
 import AVFoundation
 import Carbon.HIToolbox
@@ -138,21 +139,89 @@ public final class HotKey {
 
 /// API keys, in the login Keychain and nowhere else.
 public enum Vault {
-    public static var service = ProcessInfo.processInfo.environment["SPACEWALK_KEYCHAIN_SERVICE"] ?? "app.spacewalk.keys"
-    private static func q(_ a: String) -> [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: a] }
+    static let override = ProcessInfo.processInfo.environment["SPACEWALK_KEYCHAIN_SERVICE"]
+    public static var service = override ?? "app.spacewalk.keys"
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var known: [String: Bool] = [:]
+
+    // In the app, keys belong to the key holder: a part that never changes, so an update can read them without the Mac password.
+    // Tests and tools run without it and use the Keychain directly.
+    private static let holder: KeyHolder? = override == nil ? KeyHolder() : nil
+
     @discardableResult public static func save(_ v: String, for a: String) -> Bool {
         let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return delete(a) }
-        let set: [String: Any] = [kSecValueData as String: Data(t.utf8), kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-        return KeychainWrite.save(update: { SecItemUpdate(q(a) as CFDictionary, set as CFDictionary) }, insert: { SecItemAdd(q(a).merging(set) { $1 } as CFDictionary, nil) })
+        defer { forget(a) }
+        if let holder { return holder.ask("save", a, key: Data(t.utf8)).result == "ok" }
+        return Direct.save(t, service, a)
     }
     public static func read(_ a: String) -> String? {
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q(a).merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+        if let holder { return holder.ask("read", a).key.flatMap { String(data: $0, encoding: .utf8) } }
+        return Direct.read(service, a)
     }
-    public static func has(_ a: String) -> Bool { SecItemCopyMatching(q(a) as CFDictionary, nil) == errSecSuccess }
-    @discardableResult public static func delete(_ a: String) -> Bool { let s = SecItemDelete(q(a) as CFDictionary); return s == errSecSuccess || s == errSecItemNotFound }
+    /// A key is there and this copy of SpaceWalk may use it.
+    public static func has(_ a: String) -> Bool {
+        if let k = lock.withLock({ known[a] }), holder != nil { return k }
+        let yes = holder.map { $0.ask("has", a).result == "ok" } ?? Direct.has(service, a)
+        lock.withLock { known[a] = yes }
+        return yes
+    }
+    @discardableResult public static func delete(_ a: String) -> Bool {
+        defer { forget(a) }
+        if let holder { return holder.ask("delete", a).result == "ok" }
+        return Direct.delete(service, a)
+    }
+    private static func forget(_ a: String) { lock.withLock { known[a] = nil } }
+
+    /// Version 0.1.4 and older kept keys in entries that macOS locks to that exact build.
+    public static func hasOld(_ a: String) -> Bool { holder != nil && !has(a) && Direct.has(service, a) }
+    /// Moves such a key over. macOS asks for the Mac password, this once, because the entry belongs to another build.
+    public static func bringOver(_ a: String) -> Bool {
+        guard let k = Direct.read(service, a), save(k, for: a) else { return false }
+        Direct.delete(service, a)
+        return true
+    }
+
+    private enum Direct {
+        static func q(_ s: String, _ a: String) -> [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: s, kSecAttrAccount as String: a] }
+        static func save(_ t: String, _ s: String, _ a: String) -> Bool {
+            let set: [String: Any] = [kSecValueData as String: Data(t.utf8), kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+            return KeychainWrite.save(update: { SecItemUpdate(q(s, a) as CFDictionary, set as CFDictionary) }, insert: { SecItemAdd(q(s, a).merging(set) { $1 } as CFDictionary, nil) })
+        }
+        static func read(_ s: String, _ a: String) -> String? {
+            var out: CFTypeRef?
+            guard SecItemCopyMatching(q(s, a).merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+            return String(data: d, encoding: .utf8)
+        }
+        static func has(_ s: String, _ a: String) -> Bool { SecItemCopyMatching(q(s, a) as CFDictionary, nil) == errSecSuccess }
+        @discardableResult static func delete(_ s: String, _ a: String) -> Bool { let r = SecItemDelete(q(s, a) as CFDictionary); return r == errSecSuccess || r == errSecItemNotFound }
+    }
+}
+
+/// Talks to Contents/XPCServices/SpaceWalkKeys.xpc (KeyHolder/main.c). nil when this program has none.
+private final class KeyHolder: @unchecked Sendable {
+    private let c: xpc_connection_t
+    init?() {
+        guard FileManager.default.fileExists(atPath: Bundle.main.bundlePath + "/Contents/XPCServices/SpaceWalkKeys.xpc") else { return nil }
+        c = xpc_connection_create("app.spacewalk.mac.keys", nil)
+        xpc_connection_set_event_handler(c) { _ in }
+        xpc_connection_resume(c)
+    }
+    func ask(_ op: String, _ account: String, key: Data? = nil) -> (result: String, key: Data?) {
+        let m = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(m, "op", op)
+        xpc_dictionary_set_string(m, "service", "app.spacewalk.keyholder")
+        xpc_dictionary_set_string(m, "account", account)
+        key?.withUnsafeBytes { xpc_dictionary_set_data(m, "key", $0.baseAddress!, $0.count) }
+        for _ in 0..<2 {        // the holder is started on demand; the first message after it was put away can be lost
+            let r = xpc_connection_send_message_with_reply_sync(c, m)
+            guard xpc_get_type(r) == XPC_TYPE_DICTIONARY, let s = xpc_dictionary_get_string(r, "result") else { continue }
+            var n = 0
+            let p = xpc_dictionary_get_data(r, "key", &n)
+            return (String(cString: s), p.map { Data(bytes: $0, count: n) })
+        }
+        return ("failed", nil)
+    }
 }
 
 // MARK: - Permissions
@@ -188,7 +257,33 @@ public enum Permission: String, CaseIterable, Identifiable, Sendable {
         default: return false
         }
     }
+    /// macOS ties a permission to the signature of the app that got it. After a change of signature the old entry still shows
+    /// as switched on in System Settings, but no longer counts. Remove SpaceWalk's own dead entry, once per signature, so that
+    /// allowing it again really works.
+    private func clearDeadEntry() async {
+        guard !granted, !refused, let me = Self.signature, let app = Bundle.main.bundleIdentifier, app.hasPrefix("app.spacewalk.") else { return }
+        let mark = "cleared." + rawValue
+        guard UserDefaults.standard.string(forKey: mark) != me else { return }
+        let service = ["accessibility": "Accessibility", "screen": "ScreenCapture", "microphone": "Microphone", "speech": "SpeechRecognition"][rawValue]!
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        p.arguments = ["reset", service, app]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        await withCheckedContinuation { k in
+            p.terminationHandler = { if $0.terminationStatus == 0 { UserDefaults.standard.set(me, forKey: mark) }; k.resume() }
+            do { try p.run() } catch { p.terminationHandler = nil; k.resume() }
+        }
+    }
+    /// What macOS recognises this copy of the app by.
+    static let signature: String? = {
+        var me: SecCode?, still: SecStaticCode?, r: SecRequirement?, s: CFString?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &still) == errSecSuccess, let still,
+              SecCodeCopyDesignatedRequirement(still, [], &r) == errSecSuccess, let r, SecRequirementCopyString(r, [], &s) == errSecSuccess else { return nil }
+        return s as String?
+    }()
+
     public func ask() async {
+        await clearDeadEntry()
         switch self {
         case .accessibility: _ = AXPermission.check(prompt: true)
         case .screen: CGRequestScreenCaptureAccess()

@@ -96,7 +96,7 @@ else:
     w('**No measured live profile meets both the accuracy and the safety targets, so none can be recommended yet.**\n')
     w('- The on-device model is free and private, and works offline, but it misses too many tasks for daily use.')
     w('- The simulated planner is not a product choice. It only shows what the app around the model can do.')
-    w('- A fast cloud model is the obvious next candidate. OpenAI `gpt-6-luna` is the app’s default and Anthropic `claude-haiku-5-5` costs the same. That is a guess from price and class, **not a measurement**. Add a key, then run `spacewalk-bench run openai` or `spacewalk-bench run anthropic`; this section updates itself.')
+    w('- A fast cloud model is the obvious next candidate. OpenAI `gpt-6-luna` is the app’s default and Anthropic `claude-haiku-5-5` costs the same. That is a guess from price and class, **not a measurement**. Add a key, then run `scripts/bench.sh run openai` or `scripts/bench.sh run anthropic`; this section updates itself.')
 extra = root / 'bench/METHOD.md'
 if extra.exists(): w('\n' + extra.read_text())
 (root / 'docs/BENCHMARKS.md').write_text('\n'.join(o) + '\n')

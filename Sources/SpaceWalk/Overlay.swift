@@ -7,6 +7,46 @@ import SpaceWalkMac
 /// Floats above every app and Space without taking focus from the one in front.
 final class FloatingPanel: NSPanel {
     var takesKeys = true
+    /// Dragging works from anywhere on the widget, buttons included: a press that moves is a drag, a press that stays is a click.
+    var onDrag: ((Bool) -> Void)?
+    var pointer: () -> NSPoint = { NSEvent.mouseLocation }
+    private(set) var dragging = false
+    private var grabbed: NSPoint?
+    static let slack: CGFloat = 4
+
+    override func sendEvent(_ e: NSEvent) {
+        switch e.type {
+        case .leftMouseDown:
+            grabbed = holdsText(at: e.locationInWindow) || e.modifierFlags.contains(.control) ? nil : pointer()
+        case .leftMouseDragged:
+            guard let from = grabbed else { break }
+            let at = pointer()
+            if !dragging {
+                guard hypot(at.x - from.x, at.y - from.y) >= Self.slack else { return }
+                dragging = true
+                // Whatever was pressed is let go far away from it, so it does not count as a click.
+                if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: -10_000, y: -10_000), modifierFlags: [], timestamp: e.timestamp, windowNumber: windowNumber, context: nil, eventNumber: e.eventNumber, clickCount: 1, pressure: 0) { super.sendEvent(up) }
+                onDrag?(true)
+            }
+            setFrameOrigin(NSPoint(x: frame.minX + at.x - from.x, y: frame.minY + at.y - from.y))
+            grabbed = at
+            return
+        case .leftMouseUp:
+            grabbed = nil
+            if dragging { dragging = false; onDrag?(false); return }
+        default: break
+        }
+        super.sendEvent(e)
+    }
+    /// In text and lists a drag selects or scrolls.
+    private func holdsText(at p: NSPoint) -> Bool {
+        var v = contentView?.hitTest(p)
+        while let here = v {
+            if here is NSText || here is NSTextField || here is NSScrollView || here is NSScroller { return true }
+            v = here.superview
+        }
+        return false
+    }
     init(_ r: NSRect) {
         super.init(contentRect: r, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .statusBar
@@ -42,20 +82,24 @@ final class Overlay {
     let panel = FloatingPanel(NSRect(origin: .zero, size: VoiceBar.size))
     var onEnd: (() -> Void)?
     private var bag: Set<AnyCancellable> = []
-    private var home: NSPoint?           // top centre, where the user left it
+    private static let key = "widgetPlace"
+    /// Where the user put it, if ever; kept for the next session.
+    private var kept: WidgetPlace? {
+        get { WidgetPlace(saved: UserDefaults.standard.array(forKey: Self.key) as? [Double]) }
+        set { if let n = newValue { UserDefaults.standard.set(n.saved, forKey: Self.key) } else { UserDefaults.standard.removeObject(forKey: Self.key) } }
+    }
+    private var home: NSPoint?           // top centre in this session
     private var dodged = false
-    private var moving = false
     var minimized: Bool { state.minimized }
     var isShown: Bool { panel.isVisible }
 
     init(model: Model) {
         self.model = model
-        let host = NSHostingView(rootView: OverlayView(session: model.session, engine: model.session.engine, state: state, end: { [weak self] in self?.close() }, fit: { [weak self] s in self?.fit(s) }).environmentObject(model))
+        let host = NSHostingView(rootView: OverlayView(session: model.session, engine: model.session.engine, state: state, end: { [weak self] in self?.close() }, fit: { [weak self] s in self?.fit(s) }, reset: { [weak self] in self?.backToTop() }).environmentObject(model))
         host.sizingOptions = []
         panel.hasShadow = true
         panel.contentView = host
-        panel.isMovableByWindowBackground = true
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: panel).sink { [weak self] _ in self?.moved() }.store(in: &bag)
+        panel.onDrag = { [weak self] on in self?.dragged(on) }
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in self?.home = nil; self?.place() }.store(in: &bag)
         state.$typing.combineLatest(state.$minimized).sink { [weak self] typing, minimized in
             DispatchQueue.main.async {
@@ -90,42 +134,43 @@ final class Overlay {
 
     private func top(_ s: NSScreen) -> NSPoint { NSPoint(x: s.visibleFrame.midX, y: s.visibleFrame.maxY - 8) }
     private func place() {
-        let p = home ?? top(screen), z = panel.frame.size
-        moving = true
-        panel.setFrameOrigin(NSPoint(x: p.x - z.width / 2, y: p.y - z.height))
-        moving = false
+        let z = panel.frame.size
+        let s = home.flatMap { h in NSScreen.screens.first { $0.frame.contains(h) } } ?? screen
+        let p = home ?? kept?.topCentre(on: s.visibleFrame) ?? top(s)
+        panel.setFrameOrigin(WidgetPlace.inside(NSRect(x: p.x - z.width / 2, y: p.y - z.height, width: z.width, height: z.height), s.visibleFrame).origin)
         publish()
     }
     /// The panel is always exactly as large as what it shows, so it never blocks clicks around it.
     private func fit(_ s: CGSize) {
         guard s.width > 10, s.height > 10, abs(s.width - panel.frame.width) > 0.5 || abs(s.height - panel.frame.height) > 0.5 else { return }
         let f = panel.frame
-        moving = true
         let bounds = (panel.screen ?? screen).visibleFrame
         let x = max(bounds.minX, min(f.midX - s.width / 2, bounds.maxX - s.width))
         let y = max(bounds.minY, min(f.maxY - s.height, bounds.maxY - s.height))
         panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: s), display: true)
-        moving = false
         publish()
     }
-    private func moved() {
-        publish()
-        guard !moving else { return }
+    private func dragged(_ on: Bool) {
+        defer { publish() }
+        guard !on else { return }
         dodged = false
+        let s = NSScreen.screens.first { $0.frame.contains(panel.pointer()) } ?? panel.screen ?? screen
+        panel.setFrameOrigin(WidgetPlace.inside(panel.frame, s.visibleFrame).origin)
         home = NSPoint(x: panel.frame.midX, y: panel.frame.maxY)
+        kept = WidgetPlace(of: panel.frame, on: s.visibleFrame)
     }
+    func backToTop() { kept = nil; home = nil; dodged = false; place() }
     /// Get out of the way of whatever is being worked on, and come back after.
     func avoid(_ p: CGPoint?) {
         let main = NSScreen.screens[0].frame.height
+        if panel.dragging { return }
         guard let p, panel.isVisible else { if dodged { dodged = false; place() }; return }
         let at = NSPoint(x: p.x, y: main - p.y)
         guard panel.frame.insetBy(dx: -24, dy: -24).contains(at), let s = panel.screen else { return }
         dodged = true
         let w = panel.frame.width, left = at.x > s.frame.midX
-        moving = true
         panel.setFrameOrigin(NSPoint(x: left ? s.visibleFrame.minX + 12 : s.visibleFrame.maxX - w - 12, y: panel.frame.minY))
         if panel.frame.insetBy(dx: -24, dy: -24).contains(at) { panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: s.visibleFrame.minY + 12)) }
-        moving = false
         publish()
     }
     /// Tell the input watcher which part of the screen is ours.
@@ -135,9 +180,49 @@ final class Overlay {
         var own = panel.isVisible ? [CGRect(x: f.minX, y: main - f.maxY, width: f.width, height: f.height)] : []
         // The menu bar icon.
         if let w = NSApp.windows.first(where: { $0.className.contains("StatusBar") }) { own.append(CGRect(x: w.frame.minX, y: main - w.frame.maxY, width: w.frame.width, height: w.frame.height)) }
+        // A fast hand runs ahead of the window. Moving the widget is never taking over.
+        if panel.dragging { own = [.infinite] }
         model.session.watch.set(ownWindows: own, typing: panel.isKeyWindow)
     }
 }
+
+#if HOOKS
+extension Overlay {
+    /// Drags and clicks the real widget with made-up events. The real pointer is not touched.
+    func tryDragging() {
+        show(); state.minimized = false; state.typing = false; state.open = false
+        func event(_ t: NSEvent.EventType, _ p: NSPoint) { panel.sendEvent(NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!) }
+        func pull(_ x: CGFloat, by d: NSPoint) -> NSPoint {
+            let a = panel.frame.origin, start = NSPoint(x: a.x + x, y: a.y + panel.frame.height / 2)
+            panel.pointer = { start }; event(.leftMouseDown, NSPoint(x: x, y: panel.frame.height / 2))
+            for i in 1...10 { let k = CGFloat(i) / 10; panel.pointer = { NSPoint(x: start.x + d.x * k, y: start.y + d.y * k) }; event(.leftMouseDragged, NSPoint(x: x, y: panel.frame.height / 2)) }
+            event(.leftMouseUp, NSPoint(x: x, y: panel.frame.height / 2))
+            return NSPoint(x: panel.frame.minX - a.x, y: panel.frame.minY - a.y)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            backToTop()
+            print("DRAG caption", pull(60, by: NSPoint(x: -200, y: -150)), "typing", state.typing)
+            print("DRAG stop button", pull(panel.frame.width - 18, by: NSPoint(x: 90, y: -40)), "still shown", panel.isVisible)
+            print("DRAG jitter", pull(60, by: NSPoint(x: 2, y: 1)))
+            print("DRAG off screen", pull(60, by: NSPoint(x: -9000, y: 0)), "inside", panel.screen.map { $0.visibleFrame.contains(panel.frame) } ?? false)
+            _ = pull(60, by: NSPoint(x: 300, y: 0))
+            let was = panel.frame
+            panel.pointer = { NSEvent.mouseLocation }
+            panel.orderOut(nil); show()
+            print("DRAG next session moved by", hypot(panel.frame.minX - was.minX, panel.frame.minY - was.minY))
+            state.minimized = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+                print("DRAG small", pull(20, by: NSPoint(x: 50, y: -50)), "still small", state.minimized)
+                _ = pull(20, by: .zero)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in
+                    print("DRAG click on small opens it", !state.minimized)
+                    backToTop(); close(); print("DRAG done")
+                }
+            }
+        }
+    }
+}
+#endif
 
 struct OverlayView: View {
     @EnvironmentObject var model: Model
@@ -146,6 +231,7 @@ struct OverlayView: View {
     @ObservedObject var state: OverlayState
     let end: () -> Void
     let fit: (CGSize) -> Void
+    let reset: () -> Void
     var look: StateLook { StateLook(session) }
     var busy: Bool { engine.phase == .thinking || engine.phase == .acting || engine.phase == .approval }
     private var canStop: Bool { busy || engine.hasSuspendedTask || engine.isBusy }
@@ -237,6 +323,7 @@ struct OverlayView: View {
             }
             Divider()
         }
+        Button("Move Back to Top") { reset() }
         Button("Settings…") { model.openSettings?("models") }
         Button(session.on ? "End Session" : "Close") { end() }
     }

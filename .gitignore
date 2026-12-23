@@ -1,5 +1,5 @@
 .build/
-.build-hooks/
+.build-*/
 build/
 .DS_Store
 .swiftpm/

@@ -19,7 +19,8 @@ final class Model: ObservableObject {
     var changed: (() -> Void)?
     var openSettings: ((String) -> Void)?
 
-    var ready: Bool { settings.profile != nil && Permission.accessibility.granted }
+    var hasKey: Bool { settings.profile.map { !$0.planner.kind.needsKey || Vault.has($0.planner.keyAccount) } ?? false }
+    var ready: Bool { hasKey && Permission.accessibility.granted }
 
     func setShortcut(_ s: Shortcut) {
         shortcutProblem = hotKey.register(s)
@@ -74,7 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // Never leave the user without a shortcut, and say that it moved.
             if model.hotKey.register(HotKey.fallback) == nil { model.settings.shortcut = HotKey.fallback; model.shortcutProblem = "\(why) Using \(HotKey.fallback.display) instead." } else { model.shortcutProblem = why }
         }
-        if !model.settings.onboarded { showOnboarding() }
+        // Something the last version had is missing: say so now, not at the first request.
+        #if !HOOKS
+        if !misplaced(), !model.settings.onboarded || !model.ready { showOnboarding() }
+        #endif
         #if HOOKS
         Bench.listen(self)
         #endif
@@ -83,6 +87,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Clicking the app itself also starts a session, as people expect.
         if model.settings.onboarded, !v { begin() }
         return true
+    }
+    /// Opened from the disk image or by way of a hidden copy, macOS would grant permissions to a place that disappears.
+    private func misplaced() -> Bool {
+        let p = Bundle.main.bundlePath
+        guard p.hasPrefix("/Volumes/") || p.contains("/AppTranslocation/") else { return false }
+        let a = NSAlert()
+        a.messageText = "Move SpaceWalk to Applications first"
+        a.informativeText = "Drag SpaceWalk into your Applications folder and open it from there. Otherwise macOS forgets the permissions you give it."
+        a.addButton(withTitle: "Quit")
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+        NSApp.terminate(nil)
+        return true
+    }
+    /// Screen Recording only counts after a restart.
+    static func reopen() {
+        let c = NSWorkspace.OpenConfiguration()
+        c.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c) { _, e in
+            if e == nil { DispatchQueue.main.async { NSApp.terminate(nil) } }
+        }
     }
     func applicationWillTerminate(_ n: Notification) { model.session.end() }
 
@@ -192,6 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var overlayVisible: Bool { overlay.isShown }
     /// Sound from a file instead of the microphone. Only the test build sets it.
     var feed: AudioFeed?
+    #if HOOKS
+    func tryDragging() { overlay.tryDragging() }
+    #endif
     func ui(_ details: Bool, _ small: Bool, _ typing: Bool) { overlay.state.open = details; overlay.state.minimized = small; overlay.state.typing = typing }
 }
 
@@ -226,6 +254,7 @@ enum Bench {
         case "use":
             d.model.settings.active = i["id"] ?? "local"; d.model.settings.onboarded = true; d.model.settings.speed = .fast
             if let f = i["apps"] { d.model.session.world.apps.folders = [f] }
+        case "drag": d.tryDragging()
         case "end": d.model.session.end(); print("BENCH ended")
         case "type": e.type(i["text"] ?? "")
         case "open": i["what"] == "setup" ? d.showOnboarding() : d.showSettings(i["what"] ?? "models")
